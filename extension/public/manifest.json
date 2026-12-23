@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Karta",
+  "version": "0.1.0",
+  "description": "Control web pages by voice in English, Hindi and Hinglish. Asks before anything is sent, submitted or deleted.",
+  "minimum_chrome_version": "120",
+  "action": { "default_title": "Open Karta" },
+  "icons": { "16": "icon-16.png", "48": "icon-48.png", "128": "icon-128.png" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "permissions": ["sidePanel", "storage", "scripting", "activeTab", "tabs"],
+  "host_permissions": ["http://127.0.0.1:8787/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Alt+K" } },
+    "talk": { "suggested_key": { "default": "Alt+Shift+K" }, "description": "Start or stop listening" }
+  }
+}

@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Similar buttons</title><link rel="stylesheet" href="style.css"></head><body><main>
+<h1>Similar buttons</h1>
+<form role="search" id="q"><label>Search notes<input name="q" type="search"></label><button>Search</button></form>
+<section><h2>Unit 1</h2><button data-n="lecture">Play lecture</button><button data-n="preview">Play lecture preview</button><button data-n="notes1">Open notes</button></section>
+<section><h2>Unit 2</h2><button data-n="notes2">Open notes</button><button data-n="delete">Delete notes</button><button data-n="buy">Buy now</button></section>
+<output id="out">Nothing pressed</output>
+<script>window.pressed = []; document.querySelectorAll('[data-n]').forEach((b) => b.addEventListener('click', () => { pressed.push(b.dataset.n); out.textContent = 'Pressed: ' + b.textContent; })); q.addEventListener('submit', (e) => { e.preventDefault(); out.textContent = 'Searched: ' + q.q.value; });</script>
+</main></body></html>

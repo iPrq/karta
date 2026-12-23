@@ -1,0 +1,4 @@
+body { font: 1rem/1.5 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #1b1d22; background: #fff; }
+label { display: block; margin: .9rem 0; } fieldset { margin: 1rem 0; } fieldset label { display: inline-block; margin: 0 1rem 0 0; }
+input:not([type=radio],[type=checkbox]), select, textarea { display: block; width: 100%; box-sizing: border-box; padding: .5rem; font: inherit; margin-top: .25rem; }
+button { font: inherit; padding: .5rem 1rem; margin: .25rem .5rem .25rem 0; } output { display: block; margin: 1rem 0; font-weight: 600; } video { width: 100%; background: #223; }

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Admission form</title><link rel="stylesheet" href="style.css"></head><body><main>
+<h1>Admission form</h1>
+<form id="f" method="post">
+<label>Full name<input name="applicant"></label>
+<label>Email address<input name="mail" type="email"></label>
+<label>Mobile number<input name="mobile" type="tel"></label>
+<label>Date of birth<input name="dob" type="date"></label>
+<fieldset><legend>Gender</legend><label><input type="radio" name="g" value="f"> Female</label><label><input type="radio" name="g" value="m"> Male</label><label><input type="radio" name="g" value="o"> Other</label></fieldset>
+<label>State<select name="state"><option value="">Choose a state</option><option value="KA">Karnataka</option><option value="KL">Kerala</option><option value="TN">Tamil Nadu</option></select></label>
+<label>PIN code<input name="pin_code" inputmode="numeric"></label>
+<label>Father's name<input name="father"></label>
+<label>Aadhaar number<input name="aadhaar"></label>
+<label>Portal password<input name="pw" type="password"></label>
+<button>Submit application</button>
+</form>
+<output id="out">Not submitted</output>
+<script>
+// Behaves like React's controlled inputs: direct value changes are ignored
+// unless the native setter and an input event are used.
+const state = {};
+for (const el of document.querySelectorAll('input:not([type=radio]),select')) {
+  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  const native = Object.getOwnPropertyDescriptor(proto, 'value');
+  let tracked = el.value; state[el.name] = el.value;
+  Object.defineProperty(el, 'value', { configurable: true, get() { return native.get.call(this); }, set(v) { tracked = String(v); native.set.call(this, v); } });
+  el.addEventListener(el instanceof HTMLSelectElement ? 'change' : 'input', () => { const v = native.get.call(el); if (v !== tracked) { tracked = v; state[el.name] = v; } });
+}
+setInterval(() => { for (const el of document.querySelectorAll('input:not([type=radio]),select')) if (el.value !== state[el.name] && document.activeElement !== el) el.value = state[el.name]; }, 100);
+window.formState = state;
+f.addEventListener('submit', (e) => { e.preventDefault(); window.submitted = (window.submitted || 0) + 1; out.textContent = 'Application submitted'; });
+</script>
+</main></body></html>

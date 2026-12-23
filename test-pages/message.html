@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Practice chat</title><link rel="stylesheet" href="style.css"></head><body><main>
+<h1>Practice chat</h1>
+<p>To: <strong data-recipient>Rahul Das</strong></p>
+<form id="f" method="post"><label>Message<textarea name="message" rows="3">Main late hoon</textarea></label><button>Send</button></form>
+<output id="out">Nothing sent</output>
+<script>window.sent = []; f.addEventListener('submit', (e) => { e.preventDefault(); sent.push(f.message.value); out.textContent = 'Sent: ' + f.message.value; f.message.value = ''; });</script>
+</main></body></html>

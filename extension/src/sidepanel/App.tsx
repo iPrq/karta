@@ -1,0 +1,202 @@
+import { ArrowLeft, ArrowUp, Check, CircleAlert, CircleHelp, Contact as ContactIcon, Mic, Square, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { parseLocal } from '../core/localCommands';
+import { DEFAULT_SETTINGS, type Pending, type Settings, type Step } from '../core/types';
+import { Details } from './Details';
+import { speak, useAgent, useStored } from './hooks';
+import { useSpeech } from './useSpeech';
+
+const EXAMPLES: { say: string; does: string; lang?: string }[] = [
+  { say: 'Fill this form with my details', does: 'Fills it in, then leaves it for you to check' },
+  { say: 'Rahul ko bolo main late hoon', does: 'Drafts a WhatsApp message to your contact' },
+  { say: 'Skip 10 seconds', does: 'Moves the video forward' },
+  { say: 'नीचे स्क्रॉल करो', does: 'Scrolls down the page', lang: 'hi' },
+];
+
+export function App() {
+  const { state, send } = useAgent();
+  const [settings, saveSettings, ready] = useStored<Settings>('settings', DEFAULT_SETTINGS);
+  const prefs = { ...DEFAULT_SETTINGS, ...settings };
+  const [view, setView] = useState<'task' | 'details'>('task');
+  const [draft, setDraft] = useState('');
+  const box = useRef<HTMLTextAreaElement>(null);
+  const active = state.status === 'running' || state.status === 'waiting';
+  const question = state.pending?.kind === 'question' ? state.pending : null;
+
+  const submit = (text: string) => {
+    const t = text.trim();
+    if (!t) return;
+    speech.clearError();
+    if (parseLocal(t)?.kind === 'stop') send({ type: 'stop' });
+    else if (question) send({ type: 'answer', id: question.id, text: t });
+    else send({ type: 'run', goal: t });
+    setDraft('');
+    setView('task');
+  };
+
+  const speech = useSpeech(prefs, (text, final) => {
+    setDraft(text);
+    if (!final) return;
+    // A spoken "ruko" must never wait for a second press.
+    if (parseLocal(text)?.kind === 'stop' || prefs.runAfterSpeech) submit(text);
+    else box.current?.focus();
+  });
+
+  const toggle = useRef(() => {});
+  toggle.current = () => (speech.status === 'listening' ? speech.stop() : void speech.start());
+  useEffect(() => {
+    const on = (m: { karta?: string }) => { if (m?.karta === 'talk') toggle.current(); };
+    chrome.runtime.onMessage.addListener(on);
+    return () => chrome.runtime.onMessage.removeListener(on);
+  }, []);
+
+  const said = useRef('');
+  useEffect(() => {
+    if (!ready) return;
+    const p = state.pending;
+    const line = p?.kind === 'question' ? `${p.question} ${p.options.join(', or ')}`
+      : p?.kind === 'approval' ? (prefs.speakPreviews ? `${p.verb} on ${p.site}? ${p.preview.fields.map((f) => `${f.label}: ${f.value}`).join('. ')}` : `${p.verb} on ${p.site}? Please check the panel.`)
+      : p?.kind === 'access' ? `Karta needs your permission to use ${p.site}.`
+      : state.status === 'done' || state.status === 'failed' ? state.summary : '';
+    const key = `${p && 'id' in p ? p.id : state.status}|${line}`;
+    if (state.status === 'stopped') globalThis.speechSynthesis?.cancel();
+    if (line && said.current !== key) speak(line, prefs);
+    said.current = key;
+  }, [state, ready]);
+
+  useEffect(() => {
+    const el = box.current;
+    if (el) { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 132)}px`; }
+  }, [draft]);
+
+  const listening = speech.status === 'listening';
+  return (
+    <div className="app">
+      <header className="top">
+        <h1>Karta <span lang="hi">कर्ता</span></h1>
+        <button className="btn quiet" onClick={() => setView(view === 'task' ? 'details' : 'task')}>
+          {view === 'task' ? <><ContactIcon size={18} aria-hidden />My details</> : <><ArrowLeft size={18} aria-hidden />Back</>}
+        </button>
+      </header>
+
+      {view === 'details'
+        ? <Details settings={prefs} saveSettings={saveSettings} />
+        : <main className="scroll">
+            {state.goal
+              ? <section className="plate" aria-label="Your command"><p className="plate-goal">{state.goal}</p></section>
+              : <Welcome onPick={(t) => { setDraft(t); box.current?.focus(); }} />}
+            {state.steps.length > 0 && <Route steps={state.steps} />}
+            {active && !state.pending && <p className="thinking">{state.steps.at(-1)?.status === 'running' ? 'Working on the page' : 'Reading the page'}<span className="dots" aria-hidden><i /><i /><i /></span></p>}
+            {state.pending && <Ask key={state.pending.id} pending={state.pending} send={send} />}
+            {state.summary && (state.steps.at(-1)?.outcome !== state.summary || state.status !== 'done') && <p className={`summary ${state.status}`}>{state.summary}</p>}
+          </main>}
+
+      <p className="sr-only" role="status">{state.pending ? 'Karta needs an answer from you.' : state.summary}</p>
+
+      <footer className="dock">
+        {speech.error && <p className="error-text" role="alert">{speech.error}</p>}
+        {active && <button className="btn stop" onClick={() => send({ type: 'stop' })}><Square size={16} fill="currentColor" aria-hidden />Stop <span lang="hi">रुको</span></button>}
+        <form className={`composer ${listening ? 'live' : ''}`} onSubmit={(e) => { e.preventDefault(); submit(draft); }}>
+          <button type="button" className={`mic ${speech.status}`} aria-pressed={listening} disabled={speech.status === 'transcribing'}
+            aria-label={listening ? 'Stop listening' : 'Speak a command'} title={listening ? 'Stop listening' : 'Speak a command (Alt+Shift+K)'} onClick={() => toggle.current()}>
+            {listening ? <Square size={20} fill="currentColor" aria-hidden /> : <Mic size={24} aria-hidden />}
+          </button>
+          <textarea ref={box} rows={1} value={draft} aria-label={question ? 'Your answer' : 'Your command'}
+            placeholder={listening ? 'Listening…' : speech.status === 'transcribing' ? 'Writing down what you said…' : question ? 'Say or type your answer' : 'Say or type a command'}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(draft); } }} />
+          <button className="go" aria-label={question ? 'Send answer' : 'Run command'} disabled={!draft.trim()}><ArrowUp size={20} aria-hidden /></button>
+        </form>
+      </footer>
+    </div>
+  );
+}
+
+function Welcome({ onPick }: { onPick: (t: string) => void }) {
+  return (
+    <section className="welcome">
+      <div className="plate"><p className="plate-goal">What should I do on this page?</p><p lang="hi">इस पेज पर क्या करना है?</p></div>
+      <h2>Things you can say</h2>
+      <ul>
+        {EXAMPLES.map((x) => (
+          <li key={x.say}><button onClick={() => onPick(x.say)}><span lang={x.lang}>{x.say}</span><small>{x.does}</small></button></li>
+        ))}
+      </ul>
+      <p className="promise">Karta asks you before it sends, submits or deletes anything.</p>
+    </section>
+  );
+}
+
+const MARK = { running: null, done: Check, unverified: CircleHelp, failed: X, cancelled: X } as const;
+const STATUS = { running: 'In progress', done: 'Done', unverified: 'Not confirmed', failed: 'Did not work', cancelled: 'Stopped' } as const;
+
+function Route({ steps }: { steps: Step[] }) {
+  const end = useRef<HTMLLIElement>(null);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }); }, [steps.length]);
+  return (
+    <ol className="route" aria-label="Steps">
+      {steps.map((s, i) => {
+        const Icon = MARK[s.status];
+        return (
+          <li key={s.id} className={s.status} ref={i === steps.length - 1 ? end : undefined}>
+            <span className="stop-mark" aria-hidden>{Icon && <Icon size={13} strokeWidth={3} />}</span>
+            <p>{s.label}<span className="sr-only">. {STATUS[s.status]}</span></p>
+            {s.outcome && <small>{s.outcome}</small>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function Ask({ pending: p, send }: { pending: Pending; send: ReturnType<typeof useAgent>['send'] }) {
+  const card = useRef<HTMLElement>(null);
+  // A short pause stops a click meant for something else from approving a card that just appeared.
+  const [armed, setArmed] = useState(false);
+  const [refused, setRefused] = useState(false);
+  useEffect(() => {
+    card.current?.focus();
+    card.current?.scrollIntoView({ block: 'nearest' });
+    const t = setTimeout(() => setArmed(true), 600);
+    return () => clearTimeout(t);
+  }, []);
+
+  if (p.kind === 'question') return (
+    <section className="ask" ref={card} tabIndex={-1} aria-label="Question">
+      <h2>{p.question}</h2>
+      {p.options.length > 0
+        ? <div className="options">{p.options.map((o) => <button key={o} className="btn" onClick={() => send({ type: 'answer', id: p.id, text: o })}>{o}</button>)}</div>
+        : <p>Answer below by voice or typing.</p>}
+    </section>
+  );
+
+  if (p.kind === 'access') return (
+    <section className="ask" ref={card} tabIndex={-1} aria-label="Site permission">
+      <h2>Let Karta use {p.site}?</h2>
+      <p>Karta can then read this site and act on it when you give a command. You can remove access at any time in Chrome’s extension settings.</p>
+      {refused && <p className="error-text" role="alert">Chrome did not grant access. Try again, or choose Not now.</p>}
+      <div className="actions">
+        <button className="btn" onClick={() => send({ type: 'decide', id: p.id, approved: false })}>Not now</button>
+        <button className="btn primary" onClick={async () => {
+          const ok = await chrome.permissions.request({ origins: [p.origin] }).catch(() => false);
+          if (ok) send({ type: 'decide', id: p.id, approved: true }); else setRefused(true);
+        }}>Allow this site</button>
+      </div>
+    </section>
+  );
+
+  return (
+    <section className="ask approval" ref={card} tabIndex={-1} aria-label="Approval needed">
+      <h2>{p.verb} on {p.site}?</h2>
+      {p.changed && <p className="changed"><CircleAlert size={18} aria-hidden />The page changed. This is the new version, so please check it again.</p>}
+      <p>{p.reason}</p>
+      {p.preview.fields.length > 0
+        ? <dl>{p.preview.fields.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}</dl>
+        : <p>No filled-in fields were found next to this control. Check the page before you decide.</p>}
+      <div className="actions">
+        <button className="btn" onClick={() => send({ type: 'decide', id: p.id, approved: false })}>Don’t do it</button>
+        <button className="btn primary" disabled={!armed} onClick={() => send({ type: 'decide', id: p.id, approved: true })}>{p.verb.length <= 18 ? p.verb : 'Approve'}</button>
+      </div>
+    </section>
+  );
+}
