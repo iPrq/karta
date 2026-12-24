@@ -2,7 +2,7 @@
 
 A Chrome extension that carries out English, Hindi and Hinglish commands on web pages, and asks before anything is sent, submitted or deleted.
 
-**Status:** the extension and the backend are built. The backend does the planning and turns speech into text. Its spoken replies are ready but not connected yet, so the extension still reads replies in the browser's voice. Without the backend, Karta handles simple commands and uses Chrome's own speech recognition.
+**Status:** the extension and the backend are built. The backend does the planning, turns speech into text and reads English replies aloud. Hindi and Hinglish replies stay as text. Without the backend, Karta handles simple commands, uses Chrome's own speech recognition and does not speak.
 
 ## Run it
 
@@ -51,7 +51,7 @@ npm run build
 npm run test:e2e
 ```
 
-Run the browser tests after a build. Set `KARTA_CHROMIUM` to a Chromium `chrome.exe` if Playwright's own copy will not start.
+Run the browser tests after a build. Set `KARTA_CHROMIUM` to a Chromium `chrome.exe` if Playwright's own copy will not start. Microsoft Edge's `msedge.exe` also works. The backend can stay running.
 
 ## Layout
 
@@ -72,4 +72,6 @@ Run the browser tests after a build. Set `KARTA_CHROMIUM` to a Chromium `chrome.
 
 ## What the planner receives
 
-Your command, the page address without its query string, its title, up to 1,200 characters of page text, control labels and states, and the names of saved details. This goes to NVIDIA, or to Groq when the backup is used. Your recorded commands go to Groq. Not sent: field values, saved details, contacts, and password, OTP, card or ID fields. Page text can still contain private information, such as an open email.
+Your command, the page address without its query string, its title, up to 1,200 characters of page text, control labels and states, and the names of saved details. This goes to NVIDIA, or to Groq when the backup is used. Your recorded commands go to Groq. Not sent to the planner: field values, saved details, contacts, and password, OTP, card or ID fields. Page text can still contain private information, such as an open email.
+
+While **Read replies aloud** is on, the text of each English reply goes to Groq to be spoken. It can include a contact's name. Messages and form values are included only if you also turn on reading them aloud before approval, which is off by default.

@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { parseLocal } from '../core/localCommands';
 import { DEFAULT_SETTINGS, type Pending, type Settings, type Step } from '../core/types';
 import { Details } from './Details';
-import { speak, useAgent, useStored } from './hooks';
+import { useAgent, useStored } from './hooks';
 import { useSpeech } from './useSpeech';
+import { useVoice } from './useVoice';
 
 const EXAMPLES: { say: string; does: string; lang?: string }[] = [
   { say: 'Fill this form with my details', does: 'Fills it in, then leaves it for you to check' },
@@ -12,6 +13,9 @@ const EXAMPLES: { say: string; does: string; lang?: string }[] = [
   { say: 'Skip 10 seconds', does: 'Moves the video forward' },
   { say: 'नीचे स्क्रॉल करो', does: 'Scrolls down the page', lang: 'hi' },
 ];
+
+/** The backend's limit for one spoken reply, in characters. */
+const MAX_SPOKEN = 200;
 
 export function App() {
   const { state, send } = useAgent();
@@ -34,7 +38,8 @@ export function App() {
     setView('task');
   };
 
-  const speech = useSpeech(prefs, (text, final) => {
+  const voice = useVoice(prefs.speakReplies);
+  const speech = useSpeech(prefs, voice.hush, (text, final) => {
     setDraft(text);
     if (!final) return;
     // A spoken "ruko" must never wait for a second press.
@@ -54,14 +59,18 @@ export function App() {
   useEffect(() => {
     if (!ready) return;
     const p = state.pending;
+    const ask = p?.kind === 'approval' ? `${p.verb} on ${p.site}?` : '';
+    const preview = p?.kind === 'approval' ? `${ask} ${p.preview.fields.map((f) => `${f.label}: ${f.value}`).join('. ')}` : '';
     const line = p?.kind === 'question' ? `${p.question} ${p.options.join(', or ')}`
-      : p?.kind === 'approval' ? (prefs.speakPreviews ? `${p.verb} on ${p.site}? ${p.preview.fields.map((f) => `${f.label}: ${f.value}`).join('. ')}` : `${p.verb} on ${p.site}? Please check the panel.`)
+      : p?.kind === 'approval' ? // The voice stops at 200 characters, and half a message must not sound like all of it.
+        (prefs.speakPreviews && preview.length <= MAX_SPOKEN ? preview : `${ask} Please check the panel.`)
       : p?.kind === 'access' ? `Karta needs your permission to use ${p.site}.`
       : state.status === 'done' || state.status === 'failed' ? state.summary : '';
     const key = `${p && 'id' in p ? p.id : state.status}|${line}`;
-    if (state.status === 'stopped') globalThis.speechSynthesis?.cancel();
-    if (line && said.current !== key) speak(line, prefs);
+    if (said.current === key) return;
     said.current = key;
+    // Things have moved on, so an earlier reply must not keep talking or arrive late.
+    if (line && prefs.speakReplies) void voice.say(line); else voice.hush();
   }, [state, ready]);
 
   useEffect(() => {
@@ -95,6 +104,7 @@ export function App() {
 
       <footer className="dock">
         {speech.error && <p className="error-text" role="alert">{speech.error}</p>}
+        {voice.note && <small role="status">{voice.note}</small>}
         {active && <button className="btn stop" onClick={() => send({ type: 'stop' })}><Square size={16} fill="currentColor" aria-hidden />Stop <span lang="hi">रुको</span></button>}
         <form className={`composer ${listening ? 'live' : ''}`} onSubmit={(e) => { e.preventDefault(); submit(draft); }}>
           <button type="button" className={`mic ${speech.status}`} aria-pressed={listening} disabled={speech.status === 'transcribing'}

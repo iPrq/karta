@@ -15,7 +15,7 @@ async function backendHasSpeech(): Promise<boolean> {
 }
 
 /** Push-to-talk. Uses the backend's Whisper when it is running, otherwise Chrome's own recognition. */
-export function useSpeech(settings: Settings, onText: (text: string, final: boolean) => void) {
+export function useSpeech(settings: Settings, hush: () => void, onText: (text: string, final: boolean) => void) {
   const [status, setStatus] = useState<SpeechStatus>('idle');
   const [error, setError] = useState('');
   const stopRef = useRef<(() => void) | null>(null);
@@ -27,7 +27,7 @@ export function useSpeech(settings: Settings, onText: (text: string, final: bool
     if (starting.current || stopRef.current) return;
     starting.current = true;
     setError('');
-    globalThis.speechSynthesis?.cancel();
+    hush(); // Or the microphone hears Karta.
     try {
       const mic = await navigator.permissions.query({ name: 'microphone' as PermissionName });
       if (mic.state !== 'granted') {
@@ -40,7 +40,7 @@ export function useSpeech(settings: Settings, onText: (text: string, final: bool
       setStatus('idle');
       setError((e as Error).name === 'NotFoundError' ? 'No microphone was found. Connect one, or type your command.' : 'The microphone could not start. Check that no other app is using it, or type your command.');
     } finally { starting.current = false; }
-  }, []);
+  }, [hush]);
 
   async function record() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });

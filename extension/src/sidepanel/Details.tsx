@@ -45,8 +45,8 @@ export function Details({ settings, saveSettings }: { settings: Settings; saveSe
             <option value="auto">English and Hindi mixed</option><option value="en">English</option><option value="hi">हिन्दी</option>
           </select>
         </label>
-        <Toggle label="Read replies aloud" checked={settings.speakReplies} onChange={(v) => set('speakReplies', v)} />
-        <Toggle label="Read messages and forms aloud before approval" hint="People nearby may hear private details." checked={settings.speakPreviews} disabled={!settings.speakReplies} onChange={(v) => set('speakPreviews', v)} />
+        <Toggle label="Read replies aloud" hint="English replies only, through the Karta backend. Their text goes to Groq, including any contact name in it." checked={settings.speakReplies} onChange={(v) => set('speakReplies', v)} />
+        <Toggle label="Read messages and forms aloud before approval" hint="People nearby may hear private details, and the text goes to Groq." checked={settings.speakPreviews} disabled={!settings.speakReplies} onChange={(v) => set('speakPreviews', v)} />
         <Toggle label="Run as soon as I stop speaking" hint="Leave off to correct what was heard first." checked={settings.runAfterSpeech} onChange={(v) => set('runAfterSpeech', v)} />
         <p>Without the Karta backend, Chrome’s speech recognition is used. It usually sends your voice to Google.</p>
       </section>

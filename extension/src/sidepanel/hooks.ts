@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { IDLE, type PanelMessage, type Settings, type TaskState } from '../core/types';
+import { IDLE, type PanelMessage, type TaskState } from '../core/types';
 
 /** Live task state from the service worker. */
 export function useAgent() {
@@ -37,15 +37,4 @@ export function useStored<T>(key: string, fallback: T): [T, (v: T) => void, bool
   }, [key]);
   const save = useCallback((v: T) => { setValue(v); void chrome.storage.local.set({ [key]: v }); }, [key]);
   return [value, save, ready];
-}
-
-export function speak(text: string, settings: Settings): void {
-  if (!settings.speakReplies || !('speechSynthesis' in globalThis)) return;
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
-  const hindi = /\p{Script=Devanagari}/u.test(text);
-  u.lang = hindi ? 'hi-IN' : 'en-IN';
-  const voices = speechSynthesis.getVoices();
-  u.voice = voices.find((v) => v.lang === u.lang) ?? voices.find((v) => v.lang.startsWith(hindi ? 'hi' : 'en')) ?? null;
-  speechSynthesis.speak(u);
 }
