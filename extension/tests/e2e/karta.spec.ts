@@ -5,14 +5,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const SITE = 'http://localhost:5599';
-/** Not 8787, so the tests can run while the real backend does. */
-const PORT = 5598;
+/** Not 8787, so the tests can run while the real backend does. Each worker has its own. */
+const PORT = 5610 + Number(process.env.TEST_PARALLEL_INDEX ?? 0);
 const profile = { fullName: 'Asha Rao', email: 'asha@example.com', phone: '9876543210', dateOfBirth: '2005-03-14', gender: 'Female', state: 'Karnataka', pincode: '560056' };
 const contacts = [{ id: '1', name: 'Rahul Das', phone: '9876543210' }, { id: '2', name: 'Rahul Rao', phone: '9876500000' }];
 
 let ctx: BrowserContext, server: Server, dir: string, id: string;
 const requests: string[] = [];
 const spoken: string[] = [];
+/** What Whisper will write next, or null when the backend has no speech. */
+let whisper: string[] | null = null;
+const written: string[] = [];
 let voice: { status: number; body?: string | Buffer } = { status: 204 };
 let planner: (body: any) => unknown = () => ({ action: 'done', summary: 'Nothing to do.' });
 
@@ -37,7 +40,8 @@ test.beforeAll(async () => {
   server = createServer((req, res) => {
     let body = ''; req.on('data', (d) => (body += d)); req.on('end', () => {
       res.setHeader('content-type', 'application/json');
-      if (req.url === '/health') return void res.end('{"speech":false,"planner":true}');
+      if (req.url === '/health') return void res.end(JSON.stringify({ speech: whisper !== null, planner: true }));
+      if (req.url === '/transcribe') { const next = whisper?.shift(); res.statusCode = next === undefined ? 502 : 200; written.push(body); return void res.end(JSON.stringify(next === undefined ? { detail: 'Groq did not answer.' } : { text: next })); }
       if (req.url === '/speak') { spoken.push(JSON.parse(body).text); if (Buffer.isBuffer(voice.body)) res.setHeader('content-type', 'audio/wav'); res.statusCode = voice.status; return void res.end(voice.body); }
       requests.push(body); res.end(JSON.stringify({ action: planner(JSON.parse(body)), model: 'mock' }));
     });
@@ -45,13 +49,19 @@ test.beforeAll(async () => {
   await new Promise<void>((ok, no) => server.once('error', no).listen(PORT, '127.0.0.1', ok));
   ctx = await chromium.launchPersistentContext(join(dir, 'profile'), { ...(process.env.KARTA_CHROMIUM ? { executablePath: process.env.KARTA_CHROMIUM } : { channel: 'chromium' }), headless: true, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--autoplay-policy=no-user-gesture-required'] });
   const worker = ctx.serviceWorkers()[0] ?? (await ctx.waitForEvent('serviceworker')); id = worker.url().split('/')[2]!;
-  await worker.evaluate((d) => chrome.storage.local.set(d), { profile, contacts, settings: { language: 'auto', speakReplies: false, speakPreviews: false, runAfterSpeech: false } });
+  await worker.evaluate((d) => chrome.storage.local.set(d), { profile, contacts, settings: { language: 'auto', speakReplies: false, speakPreviews: false, wakeWord: false } });
 });
 test.afterAll(async () => { await ctx?.close(); server?.close(); if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
 
+/** The text box is hidden unless voice fails, so tests that type ask for it. */
+async function showBox(panel: Page) {
+  const box = panel.getByRole('textbox', { name: /^Your (command|answer)$/ }), link = panel.getByRole('button', { name: 'Type instead' });
+  await expect(box.or(link)).toBeVisible(); if (await link.isVisible()) await link.click();
+}
+
 /** Run a command against `site`: it must be the front tab when the worker looks. */
 async function say(site: Page, panel: Page, text: string) {
-  await panel.getByRole('textbox', { name: 'Your command' }).fill(text);
+  await showBox(panel); await panel.getByRole('textbox', { name: 'Your command' }).fill(text);
   await site.bringToFront();
   await panel.evaluate(() => (document.querySelector('form.composer') as HTMLFormElement).requestSubmit());
 }
@@ -119,6 +129,13 @@ test('the planner never sees typed values, private fields or profile values', as
   const names = requests.flatMap((r) => JSON.parse(r).page.elements.map((e: any) => e.name)); expect(names).toContain('Full name'); expect(names).not.toContain('Portal password'); expect(names).not.toContain('Aadhaar number');
 });
 
+test('does not wait for a page that never finishes loading', async ({ site, panel }) => {
+  await site.route('**/never.png', () => {}); await site.goto(`${SITE}/buttons.html`);
+  await site.evaluate(() => { const f = document.createElement('iframe'); f.srcdoc = '<img src="/never.png">'; document.body.append(f); });
+  const start = Date.now(); await say(site, panel, 'click play lecture');
+  await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']); expect(Date.now() - start).toBeLessThan(4000);
+});
+
 test('asks which Rahul', async ({ site, panel }) => {
   await site.goto(`${SITE}/index.html`); await say(site, panel, 'Rahul ko bolo main late hoon');
   await expect(panel.getByRole('button', { name: 'Rahul Das' })).toBeVisible(); await expect(panel.getByRole('button', { name: 'Rahul Rao' })).toBeVisible();
@@ -136,21 +153,21 @@ function wav(seconds: number): Buffer {
 
 /** Turns spoken replies on and records what the panel plays. */
 async function listen(panel: Page, speakPreviews = false) {
-  await panel.evaluate((p) => chrome.storage.local.set({ settings: { language: 'auto', speakReplies: true, speakPreviews: p, runAfterSpeech: false } }), speakPreviews);
+  await panel.evaluate((p) => chrome.storage.local.set({ settings: { language: 'auto', speakReplies: true, speakPreviews: p, wakeWord: false } }), speakPreviews);
   await panel.addInitScript(() => {
     const w = window as any; w.heard = []; w.chromeVoice = 0;
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () { for (const e of ['playing', 'pause', 'ended', 'error']) this.addEventListener(e, () => w.heard.push(e)); return play.call(this); };
     speechSynthesis.speak = () => { w.chromeVoice++; };
   });
-  await panel.reload(); await expect(panel.getByRole('textbox', { name: 'Your command' })).toBeVisible(); await panel.waitForTimeout(300); spoken.length = 0;
+  await panel.reload(); await showBox(panel); await panel.waitForTimeout(300); spoken.length = 0;
   return { heard: () => panel.evaluate(() => (window as any).heard as string[]), chromeVoice: () => panel.evaluate(() => (window as any).chromeVoice as number) };
 }
 
 test.describe('spoken replies', () => {
   test.afterEach(async ({ panel }) => {
     voice = { status: 204 };
-    await panel.evaluate(() => chrome.storage.local.set({ settings: { language: 'auto', speakReplies: false, speakPreviews: false, runAfterSpeech: false } }));
+    await panel.evaluate(() => chrome.storage.local.set({ settings: { language: 'auto', speakReplies: false, speakPreviews: false, wakeWord: false } }));
   });
 
   test('play in the backend voice, never Chrome’s', async ({ site, panel }) => {
@@ -191,4 +208,144 @@ test('panel screens', async ({ panel }) => {
   await panel.setViewportSize({ width: 300, height: 600 }); await panel.waitForTimeout(100);
   const wide = () => panel.evaluate(() => [...document.querySelectorAll('body *')].filter((e) => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1).map((e) => `${e.tagName}.${e.className}`));
   expect(await wide()).toEqual([]); await panel.getByRole('button', { name: 'Back' }).click(); expect(await wide()).toEqual([]); await panel.screenshot({ path: 'test-results/narrow.png' });
+});
+
+test.describe('voice', () => {
+  /** A silent microphone the test can make noise on, and a stand-in for Chrome's recognition. */
+  async function ears(panel: Page, { local = 'available', settings = {}, mic = 'granted' } = {}) {
+    whisper = []; written.length = 0;
+    await panel.evaluate((s) => chrome.storage.local.set({ settings: { language: 'auto', speakReplies: false, speakPreviews: false, wakeWord: true, ...s } }), settings);
+    await panel.addInitScript(({ local, mic }) => {
+      const w = window as any; w.sessions = [];
+      navigator.permissions.query = async () => Object.assign(new EventTarget(), { state: mic }) as any;
+      navigator.mediaDevices.getUserMedia = async () => {
+        if (w.noMic) throw new DOMException('none', 'NotFoundError');
+        const ctx = new AudioContext(), tone = ctx.createOscillator(), gain = ctx.createGain(), out = ctx.createMediaStreamDestination();
+        gain.gain.value = 0; tone.connect(gain).connect(out); tone.start(); w.noise = (on: boolean) => { gain.gain.value = on ? 0.3 : 0; };
+        return out.stream;
+      };
+      class Fake {
+        processLocally = false; phrases: unknown[] = []; onresult: any; onerror: any; onend: any; lang = '';
+        static available = async () => local; static install = async () => local !== 'broken';
+        start() { w.sessions.push(this); w.live = this; }
+        stop() { this.abort(); }
+        abort() { if (w.live === this) w.live = null; setTimeout(() => this.onend?.()); }
+      }
+      Object.defineProperty(Fake.prototype, 'processLocally', { value: false, writable: true });
+      w.SpeechRecognition = w.webkitSpeechRecognition = Fake;
+      w.hear = (text: string, isFinal = false) => w.live.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal })] });
+    }, { local, mic });
+    await panel.reload();
+  }
+  const box = (panel: Page) => panel.getByRole('textbox', { name: /^Your/ });
+  const hear = async (panel: Page, text: string, final = false) => { await panel.waitForFunction(() => (window as any).live); await panel.evaluate(([t, f]) => (window as any).hear(t, f), [text, final] as const); };
+  const noise = async (panel: Page, ms: number) => { await panel.evaluate(() => (window as any).noise(true)); await panel.waitForTimeout(ms); await panel.evaluate(() => (window as any).noise(false)); };
+  const waits = (panel: Page) => expect(panel.locator('.talk-line')).toHaveText(/^Say “Hey Karta”/);
+
+  test.afterEach(async ({ panel }) => {
+    whisper = null; await panel.evaluate(() => chrome.storage.local.set({ settings: { language: 'auto', speakReplies: false, speakPreviews: false, wakeWord: false } }));
+  });
+
+  test('hides the text box, and offers it through a link', async ({ panel }) => {
+    await ears(panel); await waits(panel); await expect(box(panel)).toBeHidden();
+    await expect(panel.getByText('Only this computer is listening.')).toBeVisible();
+    expect(await panel.evaluate(() => { const s = (window as any).sessions[0]; return [s.processLocally, s.lang]; })).toEqual([true, 'en-US']);
+    await panel.screenshot({ path: 'test-results/voice.png' });
+    await panel.getByRole('button', { name: 'Type instead' }).click(); await expect(box(panel)).toBeFocused();
+    await panel.getByRole('button', { name: 'Use voice' }).click(); await expect(box(panel)).toBeHidden();
+  });
+
+  test('says so when Google is the one listening', async ({ panel }) => {
+    await ears(panel, { local: 'unavailable' }); await waits(panel); await expect(panel.getByText('Google is listening for “Hey Karta”.')).toBeVisible();
+    await panel.getByRole('button', { name: 'Type instead' }).click(); await expect(panel.getByText('Google is listening for “Hey Karta”.')).toBeVisible();
+  });
+
+  test('runs a command said in one breath', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta, click play lecture.'];
+    await site.bringToFront(); await noise(panel, 500); await hear(panel, 'hey karta click play');
+    await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']);
+    await expect(panel.locator('.plate-goal')).toHaveText('click play lecture.'); expect(written).toHaveLength(1); expect(written[0]).toContain('WAVEfmt');
+    await waits(panel);
+  });
+
+  test('waits for the command after a pause', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta.', 'click play lecture'];
+    await site.bringToFront(); await hear(panel, 'hey karta'); await noise(panel, 400);
+    await expect.poll(() => written.length).toBe(1); await expect(panel.locator('.talk-line')).toHaveText('Listening…');
+    await noise(panel, 500); await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']);
+  });
+
+  test('a stuck “karta karta karta” is not a command', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta, Karta, Karta, Karta.', 'click play lecture'];
+    await site.bringToFront(); await noise(panel, 300); await hear(panel, `hey${' karta'.repeat(100)}`);
+    await expect(panel.locator('.talk-line')).toHaveText('Listening…'); await noise(panel, 300);
+    await expect.poll(() => written.length).toBe(1); await noise(panel, 500);
+    await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']); await expect(panel.locator('.plate-goal')).toHaveText('click play lecture');
+  });
+
+  test('keeps a command said while “Hey Karta” is still being written down', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta.', 'click play lecture'];
+    let asked = 0; await panel.route('**/transcribe', async (r) => { if (!asked++) await new Promise((ok) => setTimeout(ok, 1500)); await r.continue(); });
+    await site.bringToFront(); await hear(panel, 'hey karta'); await noise(panel, 400);
+    await expect.poll(() => asked).toBe(1); await noise(panel, 500);
+    await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']);
+  });
+
+  test('runs nothing when Whisper did not hear “Hey Karta”', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['click play lecture'];
+    await site.bringToFront(); await hear(panel, 'hey carter click play lecture');
+    await expect(panel.getByRole('alert')).toContainText('I didn’t catch that'); expect(await site.evaluate(() => (window as any).pressed)).toEqual([]); await expect(box(panel)).toBeHidden();
+  });
+
+  test('starts on a word that sounds like Karta, once Whisper agrees', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey, my cart is full of notes.', 'Hey Karta, click play lecture.'];
+    await site.bringToFront(); await hear(panel, 'hey cart is full'); await expect(panel.getByRole('alert')).toContainText('I didn’t catch that'); await waits(panel);
+    await hear(panel, 'hey card a click play'); await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']);
+  });
+
+  test('ignores speech without “Hey Karta”', async ({ panel }) => {
+    await ears(panel); await waits(panel); await hear(panel, 'click play lecture', true); await panel.waitForTimeout(300); await waits(panel); expect(written).toEqual([]);
+  });
+
+  test('a spoken yes never approves, and a spoken no cancels', async ({ site, panel }) => {
+    await site.goto(`${SITE}/message.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta send it', 'Hey Karta, haan', 'Hey Karta, nahi'];
+    await site.bringToFront(); await hear(panel, 'hey karta send it');
+    const card = panel.getByRole('region', { name: 'Approval needed' }); await expect(card).toBeVisible(); await waits(panel);
+    await hear(panel, 'hey karta haan'); await expect(panel.getByText('Please press the button to approve.')).toBeVisible(); await expect(card).toBeVisible(); await waits(panel);
+    await hear(panel, 'hey karta nahi'); await expect(card).toBeHidden(); await expect(panel.locator('.summary')).toContainText('Not done');
+    expect(await site.evaluate(() => (window as any).sent)).toEqual([]);
+  });
+
+  test('stops at once, without Whisper', async ({ site, panel }) => {
+    await site.goto(`${SITE}/message.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta send it'];
+    await site.bringToFront(); await hear(panel, 'hey karta send it'); await expect(panel.getByRole('region', { name: 'Approval needed' })).toBeVisible(); await waits(panel);
+    await hear(panel, 'hey karta'); await hear(panel, 'hey karta stop', true);
+    await expect(panel.locator('.summary')).toContainText('Stopped'); expect(written).toHaveLength(1); await waits(panel);
+  });
+
+  test('shows the text box when speech fails, and hides it once voice works', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel);
+    await site.bringToFront(); await hear(panel, 'hey karta click play lecture');
+    await expect(panel.getByRole('alert')).toContainText('Groq did not answer.'); await expect(box(panel)).toBeVisible();
+    whisper = ['Hey Karta click play lecture']; await panel.waitForTimeout(400); await hear(panel, 'hey karta click play lecture');
+    await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']); await expect(box(panel)).toBeHidden();
+  });
+
+  test('the mic button needs no “Hey Karta”', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel, { settings: { wakeWord: false } }); await expect(panel.locator('.talk-line')).toHaveText('Tap the mic and speak'); whisper = ['click play lecture'];
+    expect(await panel.evaluate(() => (window as any).sessions.length)).toBe(0);
+    await panel.evaluate(() => (document.querySelector('.mic') as HTMLElement).click()); await expect(panel.locator('.talk-line')).toHaveText('Listening…');
+    await site.bringToFront(); await noise(panel, 500); await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']);
+  });
+
+  test('works through Chrome when the backend has no speech', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = null;
+    await site.bringToFront(); await hear(panel, 'hey karta click play'); await panel.waitForTimeout(300); await hear(panel, 'hey karta click play lecture', true);
+    await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']); await waits(panel);
+  });
+
+  test('without microphone permission, shows the text box and how to turn it on', async ({ panel }) => {
+    await ears(panel, { mic: 'prompt' }); await expect(box(panel)).toBeVisible(); await expect(panel.getByRole('button', { name: 'Turn on the microphone' })).toBeVisible();
+    await panel.screenshot({ path: 'test-results/no-mic.png' });
+  });
 });

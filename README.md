@@ -14,7 +14,7 @@ npm run build
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Choose **Load unpacked** and select `extension/dist`.
-3. Pin Karta. Open it with its icon or Alt+K. Alt+Shift+K starts and stops listening.
+3. Pin Karta. Open it with its icon or Alt+K. Alt+Shift+K does the same as the mic button.
 
 4. Start the backend, and leave it running:
 
@@ -28,6 +28,18 @@ It needs an NVIDIA key and a Groq key in `app/.env`. See [app/README.md](app/REA
 After changing extension code, run `npm run build` again and press reload on the Karta card.
 
 Practice pages: run `npm run pages` in `extension`, then open http://localhost:5500.
+
+## Talking to Karta
+
+With the panel open, say "Hey Karta" and your command, in one breath or with a pause. Karta stops listening when you do, shows what it heard and starts at once. The mic button works without "Hey Karta".
+
+- **The panel must be open.** Chrome opens a side panel only after a click or a shortcut, never a voice.
+- **The text box** appears when voice is not working, or through **Type instead**.
+- **Approvals need a button press**, because a video or someone nearby could say "yes". A spoken "no" does cancel.
+- **"Hey Karta, stop"** works at any time, including while Karta is speaking.
+- To keep the microphone off until you press the button, turn off **Listen for "Hey Karta"** in My details.
+
+Chrome listens for "Hey Karta" on this computer, after downloading about 60 MB once. This needs about Chrome 139 or later. If it is not possible, Google listens instead, and the panel says so.
 
 ## Commands that work without the backend
 
@@ -72,6 +84,8 @@ Run the browser tests after a build. Set `KARTA_CHROMIUM` to a Chromium `chrome.
 
 ## What the planner receives
 
-Your command, the page address without its query string, its title, up to 1,200 characters of page text, control labels and states, and the names of saved details. This goes to NVIDIA, or to Groq when the backup is used. Your recorded commands go to Groq. Not sent to the planner: field values, saved details, contacts, and password, OTP, card or ID fields. Page text can still contain private information, such as an open email.
+Your command, the page address without its query string, its title, up to 1,200 characters of page text, control labels and states, and the names of saved details. This goes to NVIDIA, or to Groq when the backup is used. Your recorded commands go to Groq, including up to three seconds from before Karta noticed "Hey Karta". Not sent to the planner: field values, saved details, contacts, and password, OTP, card or ID fields. Page text can still contain private information, such as an open email.
 
 While **Read replies aloud** is on, the text of each English reply goes to Groq to be spoken. It can include a contact's name. Messages and form values are included only if you also turn on reading them aloud before approval, which is off by default.
+
+While Karta waits for "Hey Karta", nothing leaves this computer if the panel says "Only this computer is listening". If it says "Google is listening", everything the microphone hears goes to Google while the panel is open. Without the backend, your commands may also go to Google.

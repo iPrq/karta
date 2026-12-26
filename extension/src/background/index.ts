@@ -12,19 +12,28 @@ let tabId: number | null = null;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const stored = async <T>(key: string, fallback: T): Promise<T> => ((await chrome.storage.local.get(key))[key] as T | undefined) ?? fallback;
 
-async function settled(id: number, timeout = 15_000): Promise<chrome.tabs.Tab> {
-  const end = Date.now() + timeout;
-  await sleep(150);
+/** An action just ran, so the page may be about to change. */
+let acted = false;
+/** This page has already been given time to load, so later steps need not wait again. */
+let waited = false;
+
+/** Waits for the tab to load, but for at most `patience` once the new page has started to arrive. */
+async function settled(id: number, pause = 150, patience = 15_000): Promise<chrome.tabs.Tab> {
+  const start = Date.now(), end = start + 15_000;
+  if (pause) await sleep(pause);
   for (;;) {
     const tab = await chrome.tabs.get(id);
-    if ((tab.status === 'complete' && !tab.pendingUrl) || Date.now() > end) return tab;
+    if ((!tab.pendingUrl && (tab.status === 'complete' || Date.now() > start + patience)) || Date.now() > end) return tab;
     await sleep(150);
   }
 }
 
 async function send<T>(msg: ContentRequest): Promise<T> {
   if (tabId === null) throw new Error('No tab is open.');
-  const tab = await settled(tabId);
+  // Ads and trackers can keep a usable page loading for many seconds.
+  const tab = await settled(tabId, acted ? 150 : 0, waited ? 0 : 1500);
+  acted = msg.karta === 'execute';
+  waited = !acted;
   const url = tab.url ?? '';
   if (isRestrictedUrl(url)) {
     throw new Error(/^https?:/.test(url) ? 'Karta stays off banking, payment and government-ID sites. Please continue there yourself.' : 'Chrome does not let extensions work on this page. Open a normal website first.');
@@ -94,6 +103,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       // Keep the running task on its tab; a new task uses the one in front.
       if (tab?.id !== undefined) tabId = tab.id;
+      waited = false;
       void agent.run(m.goal);
     } else if (m.type === 'stop') agent.stop();
     else if (m.type === 'decide') agent.decide(m.id, m.approved);

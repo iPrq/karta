@@ -87,11 +87,12 @@ export interface Settings {
   language: 'auto' | 'en' | 'hi';
   speakReplies: boolean;
   speakPreviews: boolean;
-  runAfterSpeech: boolean;
+  /** Keep the microphone open while the panel is, and wait for "Hey Karta". */
+  wakeWord: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  language: 'auto', speakReplies: true, speakPreviews: false, runAfterSpeech: false,
+  language: 'auto', speakReplies: true, speakPreviews: false, wakeWord: true,
 };
 
 export type Effect = 'read' | 'reversible' | 'irreversible';
