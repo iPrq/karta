@@ -1,6 +1,6 @@
 import { clean } from '../core/matcher';
 import type { Action, ActionResult, Profile, ProfileKey } from '../core/types';
-import { accessibleName, inViewport, isField, isSearch, text, valueOf } from './dom';
+import { accessibleName, inViewport, isEditable, isField, isSearch, text, valueOf } from './dom';
 import { fillForm, pickOption, setValue } from './formFill';
 import { mediaElement, preview, resolve, sensitive } from './snapshot';
 
@@ -51,6 +51,16 @@ function press(el: HTMLElement) {
   el.click();
 }
 
+/** A box that takes typing, as opposed to a dropdown or a read-only field. */
+const takesText = (el: Element) => isEditable(el) && !(el instanceof HTMLSelectElement) && !(el as HTMLInputElement).readOnly && !(el as HTMLInputElement).disabled;
+
+/** The focused control, looking inside open shadow roots. */
+function focused(): Element | null {
+  let el = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  return el;
+}
+
 function pressEnter(el: HTMLElement) {
   const form = isField(el) ? el.form : null;
   const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
@@ -79,6 +89,17 @@ export async function execute({ action, version, approvedHash, profile = {} }: E
     if (approvedHash !== undefined && preview(action.element, version)?.hash !== approvedHash) return STALE;
 
     if (action.action === 'click') {
+      if (takesText(el) && !sensitive(el)) {
+        press(el);
+        if (focused() !== el) el.focus();
+        // Clicking a text box only moves the cursor, which most pages do not react to. The cursor being there is the proof.
+        await wait(100);
+        if (focused() === el) return { ok: true, verified: true, outcome: `The cursor is in “${name}”. Nothing is typed yet. To enter text, use type on it.` };
+        // Some sites swap the box for another, or open a search panel. The next reading shows it.
+        const now = focused();
+        if (!el.isConnected || (now && takesText(now))) return { ok: true, verified: true, outcome: `Clicked “${name}”, and the page moved the cursor to another box.` };
+        return { ok: true, verified: false, outcome: `Clicked “${name}”, but the cursor did not go into it.` };
+      }
       const verified = await observe(() => press(el));
       return { ok: true, verified, outcome: verified ? `Clicked “${name}”.` : `Clicked “${name}”, but the page showed no change.` };
     }

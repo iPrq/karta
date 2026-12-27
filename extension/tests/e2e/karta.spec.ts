@@ -22,7 +22,7 @@ let planner: (body: any) => unknown = () => ({ action: 'done', summary: 'Nothing
 const test = base.extend<{ site: Page; panel: Page }>({
   site: async ({}, use) => { const p = await ctx.newPage(); await use(p); await p.close(); },
   panel: async ({}, use) => {
-    const p = await ctx.newPage(); await p.setViewportSize({ width: 380, height: 780 });
+    const p = await ctx.newPage(); await p.setViewportSize({ width: 380, height: 560 });
     const errors: string[] = []; p.on('pageerror', (e) => errors.push(e.message));
     await p.goto(`chrome-extension://${id}/sidepanel.html`); await use(p); await p.close(); expect(errors).toEqual([]);
   },
@@ -114,6 +114,19 @@ test('types into a rich chat box that updates late, and reports the message as s
   await panel.getByRole('region', { name: 'Approval needed' }).getByRole('button', { name: 'Press Enter' }).click();
   await expect(panel.locator('.summary')).toHaveText('Sent once.');
   expect(await site.evaluate(() => (window as any).sent)).toEqual(['Hai', 'Hi']); await expect(panel.locator('.route li')).toHaveCount(2);
+});
+
+test('clicking a search box counts as working, and searching needs no approval', async ({ site, panel }) => {
+  for (const name of ['Search or start a new chat', 'Search messages']) {
+    planner = (b) => {
+      const box = b.page.elements.find((x: any) => x.name === name), last = b.history.at(-1);
+      if (last?.action.startsWith('Type')) return { action: 'done', summary: 'Searched.' };
+      return /cursor is in/.test(last?.outcome) ? { action: 'type', element: box.id, target: name, text: 'Appa', submit: true } : { action: 'click', element: box.id, target: name };
+    };
+    await site.goto(`${SITE}/search.html`); await say(site, panel, 'show me my chat with appa');
+    await expect(panel.locator('.summary')).toHaveText('Searched.');
+    await expect(site.locator('#out')).toHaveText('Searched: Appa'); await expect(panel.locator('.route li.done')).toHaveCount(2);
+  }
 });
 
 test('stop leaves the message unsent', async ({ site, panel }) => {
@@ -214,7 +227,7 @@ test.describe('spoken replies', () => {
   test('never read out part of a message as if it were all of it', async ({ site, panel }) => {
     await listen(panel, true); await site.goto(`${SITE}/message.html`);
     await say(site, panel, 'send it'); await expect.poll(() => spoken.at(-1)).toContain('Main late hoon');
-    await site.getByLabel('Message').fill('word '.repeat(60)); await expect.poll(() => spoken.at(-1)).toMatch(/\? Please check the panel\.$/);
+    await site.getByLabel('Message').fill('word '.repeat(60)); await expect.poll(() => spoken.at(-1)).toMatch(/\? Please check the Karta box\.$/);
     await panel.getByRole('button', { name: /^Stop/ }).click();
   });
 });
@@ -226,9 +239,75 @@ test('panel screens', async ({ panel }) => {
   await panel.emulateMedia({ colorScheme: 'dark' }); await panel.screenshot({ path: 'test-results/welcome-dark.png' });
   await panel.emulateMedia({ colorScheme: 'light' }); await panel.getByRole('button', { name: 'My details', exact: true }).click(); await panel.waitForTimeout(200);
   await panel.screenshot({ path: 'test-results/details.png' }); await panel.locator('main').evaluate((e) => e.scrollTo(0, 1e5)); await panel.screenshot({ path: 'test-results/details-end.png' });
-  await panel.setViewportSize({ width: 300, height: 600 }); await panel.waitForTimeout(100);
   const wide = () => panel.evaluate(() => [...document.querySelectorAll('body *')].filter((e) => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1).map((e) => `${e.tagName}.${e.className}`));
-  expect(await wide()).toEqual([]); await panel.getByRole('button', { name: 'Back' }).click(); expect(await wide()).toEqual([]); await panel.screenshot({ path: 'test-results/narrow.png' });
+  expect(await wide()).toEqual([]); await panel.getByRole('button', { name: 'Back' }).click(); expect(await wide()).toEqual([]);
+});
+
+/** The real box under the toolbar icon. Playwright does not list it as a page, so it is reached through DevTools. */
+test.describe('the box', () => {
+  const worker = () => ctx.serviceWorkers()[0]!;
+  const count = () => worker().evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['POPUP' as any] })).length);
+  async function boxTarget() {
+    const cdp = await ctx.browser()!.newBrowserCDPSession();
+    const target = (await cdp.send('Target.getTargets')).targetInfos.find((t) => t.url.endsWith('/sidepanel.html'));
+    if (!target) { await cdp.detach(); return null; }
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId });
+    const send = (method: string, params: object) => new Promise<any>((ok) => {
+      const on = (e: { message: string }) => { const m = JSON.parse(e.message); if (m.id === 1) { cdp.off('Target.receivedMessageFromTarget', on); ok(m.result); } };
+      cdp.on('Target.receivedMessageFromTarget', on);
+      void cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: 1, method, params }) });
+    });
+    return { send, close: () => cdp.detach() };
+  }
+  async function inBox(js: string): Promise<any> {
+    const t = await boxTarget(); if (!t) return null;
+    const r = await Promise.race([t.send('Runtime.evaluate', { expression: js, awaitPromise: true, returnByValue: true }), new Promise<null>((ok) => setTimeout(() => ok(null), 2000))]);
+    await t.close().catch(() => {}); return r?.result?.value ?? null;
+  }
+  const text = () => inBox('document.body.innerText');
+  async function open(site: Page) {
+    await site.bringToFront(); 
+    // The last test's box may still be closing.
+    await expect.poll(() => worker().evaluate(() => chrome.action.openPopup().then(() => true, () => false))).toBe(true); await expect.poll(text).toContain('Karta');
+  }
+  const command = (words: string) => inBox(`(async () => {
+    const wait = (find) => new Promise((ok) => { const t = setInterval(() => { const x = find(); if (x) { clearInterval(t); ok(x); } }, 30); });
+    const box = await wait(() => { const b = document.querySelector('textarea'); if (!b) [...document.querySelectorAll('button')].find((x) => x.textContent === 'Type instead')?.click(); return b; });
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, ${JSON.stringify(words)}); box.dispatchEvent(new Event('input', { bubbles: true }));
+    (await wait(() => document.querySelector('.go:not(:disabled)'))).click();
+  })()`);
+
+  test('fits without scrolling, even in a short window', async ({ site }) => {
+    await site.goto(`${SITE}/buttons.html`); await open(site);
+    await expect.poll(() => inBox('innerWidth')).toBe(380);
+    expect(await inBox('document.querySelector(".dock").getBoundingClientRect().bottom <= innerHeight && innerHeight > 400')).toBe(true);
+    const t = (await boxTarget())!; const { data } = await t.send('Page.captureScreenshot', { format: 'png' }); writeFileSync('test-results/box.png', Buffer.from(data, 'base64')); await t.close();
+  });
+
+  test('comes back with the result when Karta switches tabs', async ({ site }) => {
+    const other = await ctx.newPage(); await other.goto(`${SITE}/video.html`); const title = await other.title();
+    await site.goto(`${SITE}/buttons.html`); await open(site); await command(`go to ${title} tab`);
+    await expect.poll(() => other.evaluate(() => document.visibilityState)).toBe('visible');
+    await expect.poll(text, { timeout: 8000 }).toContain('Switched to'); await other.close();
+  });
+
+  test('stays open, and the task goes on, when the page changes', async ({ site }) => {
+    planner = (b) => (b.history.length ? { action: 'done', summary: `Now on ${b.page.title}.` } : { action: 'navigate', url: `${SITE}/video.html` });
+    await site.goto(`${SITE}/buttons.html`); await open(site); await command('take me to the lecture video page please');
+    await expect.poll(text, { timeout: 8000 }).toMatch(/Now on|Open on localhost/);
+    if (/Open on localhost/.test(await text())) { await site.waitForTimeout(700); await inBox(`document.querySelector('.approval .primary').click()`); }
+    await expect.poll(text, { timeout: 8000 }).toContain('Now on'); expect(site.url()).toContain('video.html');
+    planner = () => ({ action: 'done', summary: 'Nothing to do.' });
+  });
+
+  test('ends the task when the user leaves it', async ({ site }) => {
+    await site.goto(`${SITE}/message.html`); await open(site); await command('send it');
+    await expect.poll(text).toContain('Main late hoon'); await site.waitForTimeout(1600);
+    const other = await ctx.newPage(); await other.bringToFront(); await expect.poll(count).toBe(0);
+    await other.waitForTimeout(1000); expect(await count()).toBe(0); await other.close();
+    await open(site); await site.waitForTimeout(300); expect(await text()).not.toContain('Main late hoon');
+    expect(await site.evaluate(() => (window as any).sent)).toEqual([]);
+  });
 });
 
 test.describe('voice', () => {
@@ -270,8 +349,8 @@ test.describe('voice', () => {
 
   test('hides the text box, and offers it through a link', async ({ panel }) => {
     await ears(panel); await waits(panel); await expect(box(panel)).toBeHidden();
-    await expect(panel.getByText('Only this computer is listening.')).toBeVisible();
-    expect(await panel.evaluate(() => { const s = (window as any).sessions[0]; return [s.processLocally, s.lang]; })).toEqual([true, 'en-US']);
+    await expect(panel.getByText('Google is listening for “Hey Karta”.')).toBeVisible();
+    expect(await panel.evaluate(() => { const s = (window as any).sessions[0]; return [s.processLocally, s.lang]; })).toEqual([false, 'en-IN']);
     await panel.screenshot({ path: 'test-results/voice.png' });
     await panel.getByRole('button', { name: 'Type instead' }).click(); await expect(box(panel)).toBeFocused();
     await panel.getByRole('button', { name: 'Use voice' }).click(); await expect(box(panel)).toBeHidden();
@@ -285,16 +364,13 @@ test.describe('voice', () => {
     expect(await panel.evaluate(() => (window as any).sessions.map((s: any) => [s.track?.kind, s.track?.readyState]))).toEqual([['audio', 'live'], ['audio', 'live']]);
   });
 
-  test('starts with only a big mic, which fits any panel size', async ({ panel }) => {
+  test('starts with only a big mic, which fits the box', async ({ panel }) => {
     await ears(panel, { settings: { wakeWord: false } }); await expect(panel.locator('.talk-line')).toHaveText('Tap the mic and speak');
     await expect(panel.locator('main')).toBeHidden(); await panel.evaluate(() => document.fonts.ready);
-    for (const [name, width, height] of [['home', 380, 780], ['home-narrow', 300, 600], ['home-short', 380, 360]] as const) {
-      await panel.setViewportSize({ width, height }); await panel.screenshot({ path: `test-results/${name}.png` });
-      const mic = (await panel.locator('.mic').boundingBox())!; expect([mic.width, mic.height]).toEqual([112, 112]);
-      expect(Math.abs(mic.x + mic.width / 2 - width / 2)).toBeLessThan(10);
-      await expect(panel.getByRole('button', { name: 'Type instead' })).toBeInViewport({ ratio: 1 });
-    }
-    await panel.setViewportSize({ width: 380, height: 780 }); await panel.emulateMedia({ colorScheme: 'dark' }); await panel.screenshot({ path: 'test-results/home-dark.png' });
+    await panel.screenshot({ path: 'test-results/home.png' });
+    const mic = (await panel.locator('.mic').boundingBox())!; expect([mic.width, mic.height]).toEqual([112, 112]); expect(Math.abs(mic.x + mic.width / 2 - 190)).toBeLessThan(10);
+    await expect(panel.getByRole('button', { name: 'Type instead' })).toBeInViewport({ ratio: 1 });
+    await panel.emulateMedia({ colorScheme: 'dark' }); await panel.screenshot({ path: 'test-results/home-dark.png' });
   });
 
   test('says so when Google is the one listening', async ({ panel }) => {
@@ -306,7 +382,7 @@ test.describe('voice', () => {
     await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta, click play lecture.'];
     await site.bringToFront(); await noise(panel, 500); await hear(panel, 'hey karta click play');
     await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']);
-    await expect(panel.locator('.plate-goal')).toHaveText('Clicking “Play lecture”'); expect(written).toHaveLength(1); expect(written[0]).toContain('WAVEfmt');
+    await expect(panel.locator('.plate-goal')).toHaveText('Clicking “Play lecture”'); expect(written).toHaveLength(1); expect(written[0]).toContain('WAVEfmt'); expect(written[0]).toMatch(/name="language"\s+en\s/);
     await waits(panel);
   });
 

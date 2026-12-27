@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowUp, Check, CircleAlert, CircleHelp, Contact as ContactIcon, Mic, Square, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { HINDI_SPEECH } from '../core/config';
 import { parseLocal } from '../core/localCommands';
 import { parseDecision } from '../core/wake';
 import { DEFAULT_SETTINGS, type Pending, type Settings, type Step } from '../core/types';
@@ -43,9 +44,12 @@ export function App() {
   const voice = useVoice(prefs.speakReplies);
   // Someone who typed did not ask for the microphone, so it only reopens after a spoken command.
   const spoke = useRef(false);
-  const speech = useSpeech(prefs, ready, voice.hush, (text) => { spoke.current = true; submit(text); });
+  const setSpoke = (v: boolean) => { spoke.current = v; void chrome.storage.session.set({ spoke: v }); };
+  // Chrome closes the box when Karta opens a tab, and the next box carries on from there.
+  useEffect(() => { void chrome.storage.session.get('spoke').then((r) => { spoke.current ||= r.spoke === true; }); }, []);
+  const speech = useSpeech(HINDI_SPEECH ? prefs : { ...prefs, language: 'en' }, ready, voice.hush, (text) => { setSpoke(true); submit(text); });
   const typing = wantsBox || speech.broken;
-  // Before the first command there is nothing to show, so the mic takes the whole panel.
+  // Before the first command there is nothing to show, so the mic takes the whole box.
   const home = view === 'task' && !typing && !state.goal && !state.pending && !state.summary && state.steps.length === 0;
 
   const toggle = useRef(() => {});
@@ -66,7 +70,7 @@ export function App() {
     const preview = p?.kind === 'approval' ? `${ask} ${p.preview.fields.map((f) => `${f.label}: ${f.value}`).join('. ')}` : '';
     const line = p?.kind === 'question' ? `${p.question} ${p.options.join(', or ')}`
       : p?.kind === 'approval' ? // The voice stops at 200 characters, and half a message must not sound like all of it.
-        (prefs.speakPreviews && preview.length <= MAX_SPOKEN ? preview : `${ask} Please check the panel.`)
+        (prefs.speakPreviews && preview.length <= MAX_SPOKEN ? preview : `${ask} Please check the Karta box.`)
       : p?.kind === 'access' ? `Karta needs your permission to use ${p.site}.`
       : state.status === 'done' || state.status === 'failed' ? state.summary : '';
     const key = `${p && 'id' in p ? p.id : state.status}|${line}`;
@@ -126,12 +130,12 @@ export function App() {
         {speech.mic !== 'unknown' && speech.mic !== 'granted' && <button className="btn primary" onClick={() => toggle.current()}>Turn on the microphone</button>}
         {typing
           ? <>
-              <form className={`composer ${listening ? 'live' : ''}`} onSubmit={(e) => { e.preventDefault(); spoke.current = false; submit(draft); }}>
+              <form className={`composer ${listening ? 'live' : ''}`} onSubmit={(e) => { e.preventDefault(); setSpoke(false); submit(draft); }}>
                 {mic}
                 <textarea ref={box} rows={1} value={draft} aria-label={question ? 'Your answer' : 'Your command'}
                   placeholder={listening ? 'Listening…' : speech.status === 'transcribing' ? 'Working out what you said…' : question ? 'Say or type your answer' : 'Say or type a command'}
                   onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); spoke.current = false; submit(draft); } }} />
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); setSpoke(false); submit(draft); } }} />
                 <button className="go" aria-label={question ? 'Send answer' : 'Run command'} disabled={!draft.trim()}><ArrowUp size={20} aria-hidden /></button>
               </form>
               {listener}

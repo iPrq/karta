@@ -107,7 +107,7 @@ export function parseLocal(input: string): LocalCommand | null {
   }
 
   // Search
-  if ((m = t.match(/^(?:search|look|find)(?: for)? (.+)$/i)) || (m = t.match(/^(.+?) (?:search karo|dhundo|dhoondo|khojo|सर्च करो|ढूंढो|ढूँढो|खोजो)$/iu))) {
+  if ((m = t.match(/^(?:search|look up|look|find)(?: for)? (.+)$/i)) || (m = t.match(/^(.+?) (?:search karo|dhundo|dhoondo|khojo|सर्च करो|ढूंढो|ढूँढो|खोजो)$/iu))) {
     return { kind: 'search', query: m[1]!.trim() };
   }
 

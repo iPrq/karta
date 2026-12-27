@@ -18,6 +18,9 @@
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; }
+/* Chrome sizes the box under the toolbar icon to fit the page, but makes it shorter in a short window. */
+.box { width: 380px; height: 560px; overflow: hidden; scrollbar-width: none; }
+.box body { height: 100vh; max-height: 560px; }
 /* Chrome gives extension pages a 75% system font, so the font is restated on body. */
 body { margin: 0; font: 400 1rem/1.45 'Anek Devanagari Variable', 'Nirmala UI', system-ui, sans-serif; background: var(--bg); color: var(--ink); accent-color: var(--ink); }
 h1, h2, p, ul, ol, dl, dd { margin: 0; padding: 0; }

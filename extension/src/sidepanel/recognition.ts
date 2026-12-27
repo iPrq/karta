@@ -1,3 +1,5 @@
+import { LOCAL_WAKE } from '../core/config';
+
 /** Chrome's built-in speech recognition, including the kind that runs on this computer (about Chrome 139 and later). */
 
 export interface RecognitionResults { length: number; [i: number]: { isFinal: boolean; [j: number]: { transcript: string } } }
@@ -29,6 +31,7 @@ export const LOCAL_LANG = 'en-US';
 const LOCAL: LocalOptions = { langs: [LOCAL_LANG], processLocally: true };
 
 export async function localAvailability(): Promise<Availability> {
+  if (!LOCAL_WAKE) return 'unavailable';
   const C = recognitionClass();
   if (!C?.available || !C.install || !('processLocally' in C.prototype)) return 'unavailable';
   return C.available(LOCAL).catch(() => 'unavailable' as const);

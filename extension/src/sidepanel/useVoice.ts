@@ -55,6 +55,6 @@ async function play(text: string, signal: AbortSignal): Promise<string> {
     return '';
   } catch (e) {
     if (url) URL.revokeObjectURL(url);
-    return (e as Error).name === 'NotAllowedError' ? 'Chrome blocked the sound. Click anywhere in this panel, and later replies will be read aloud.' : 'This reply could not be played.';
+    return (e as Error).name === 'NotAllowedError' ? 'Chrome blocked the sound. Click anywhere in this box, and later replies will be read aloud.' : 'This reply could not be played.';
   }
 }

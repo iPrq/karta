@@ -78,6 +78,9 @@ about them.
 the user to approve those steps itself, so do not ask for approval.
 - Use element ids from the current <page> only. Ids change after every step. Set target to that control's exact name.
 - Elements with inView are on screen now. If what you need is not listed, scroll.
+- To put text in a box, use type at once. It focuses the box itself, so never click a text box first.
+- To search on a page, use type on the control with search, with only the words to look for and submit true. If the \
+results are already listed, click the right one.
 - Before clicking, check whether other controls have the same or a similar name. If the command does not say which \
 one, use ask_user and name the choices by their context. Never pick the first one.
 - Names and titles in the command are spelled as they were heard, so they are often slightly wrong. Compare them with \

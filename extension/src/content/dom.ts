@@ -97,7 +97,8 @@ export function isSearch(el: Element): boolean {
   const box = boxes[0];
   if (!box || (form && form.method === 'post')) return false;
   const hint = `${box.getAttribute('name')} ${box.getAttribute('aria-label')} ${box.getAttribute('placeholder')} ${box.id}`;
-  return /\bsearch|\bq\b|query|खोज/i.test(hint);
+  // The visible label may come from another element, or from an editor's own placeholder.
+  return /\bsearch|\bq\b|query|खोज/i.test(hint) || /^(search|find)\b|^खोज/i.test(accessibleName(box));
 }
 
 /** Whether activating this control submits a form. */

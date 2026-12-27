@@ -51,6 +51,7 @@ describe('local commands', () => {
     ['youtube kholo', action({ action: 'navigate', url: 'https://www.youtube.com/' })],
     ['Click on Apply Now', { kind: 'click', label: 'Apply Now' }], ['Apply par click karo', { kind: 'click', label: 'Apply' }],
     ['Select Karnataka as state', { kind: 'select', option: 'Karnataka', label: 'state' }],
+    ['look up joins', { kind: 'search', query: 'joins' }],
     ['Search for DBMS notes', { kind: 'search', query: 'DBMS notes' }],
     ['bhejo', { kind: 'send' }],
     ['play the next DBMS lecture', null], ['find the cheapest flight', { kind: 'search', query: 'the cheapest flight' }],

@@ -1,5 +1,6 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { HINDI_SPEECH } from '../core/config';
 import type { Contact, Profile, ProfileKey, Settings } from '../core/types';
 import { useStored } from './hooks';
 
@@ -40,15 +41,15 @@ export function Details({ settings, saveSettings }: { settings: Settings; saveSe
 
       <section>
         <h2>Voice</h2>
-        <label>I speak
+        {HINDI_SPEECH && <label>I speak
           <select value={settings.language} onChange={(e) => set('language', e.target.value as Settings['language'])}>
             <option value="auto">English and Hindi mixed</option><option value="en">English</option><option value="hi">हिन्दी</option>
           </select>
-        </label>
+        </label>}
         <Toggle label="Read replies aloud" hint="English replies only, through the Karta backend. Their text goes to Groq, including any contact name in it." checked={settings.speakReplies} onChange={(v) => set('speakReplies', v)} />
         <Toggle label="Read messages and forms aloud before approval" hint="People nearby may hear private details, and the text goes to Groq." checked={settings.speakPreviews} disabled={!settings.speakReplies} onChange={(v) => set('speakPreviews', v)} />
-        <Toggle label="Listen for “Hey Karta”" hint="Keeps the microphone on while this panel is open. After a spoken command, Karta also listens a few seconds for the next one. Turn off to use only the mic button." checked={settings.wakeWord} onChange={(v) => set('wakeWord', v)} />
-        <p>Chrome listens for “Hey Karta” on this computer. If it cannot, Google listens instead, and the panel says so. Your command then goes to Groq through the Karta backend, or to Google if the backend is not running.</p>
+        <Toggle label="Listen for “Hey Karta”" hint="Keeps the microphone on while this box is open. After a spoken command, Karta also listens a few seconds for the next one. Turn off to use only the mic button." checked={settings.wakeWord} onChange={(v) => set('wakeWord', v)} />
+        <p>Google listens for “Hey Karta” through Chrome, so everything the microphone hears goes to Google while this box is open. Your command then goes to Groq through the Karta backend, or to Google if the backend is not running.</p>
       </section>
     </main>
   );
