@@ -1,5 +1,6 @@
 import { Approvals } from '../core/approvals';
 import { APP_NAMES, draftUrl, findContact } from '../core/contacts';
+import { parseDecision } from '../core/wake';
 import { parseLocal, type LocalCommand } from '../core/localCommands';
 import { candidates, choose, clean, dice } from '../core/matcher';
 import { evaluate } from '../core/policy';
@@ -8,6 +9,12 @@ import { IDLE, type Action, type ActionResult, type Contact, type PageElement, t
 
 export const MAX_ACTIONS = 25;
 export const MAX_FAILURES = 3;
+/** Clicks on one control while the page keeps coming back to the same state. */
+export const MAX_REPEATS = 2;
+
+/** The planner saying it did not find something, in English, Hinglish or Hindi. */
+const NOT_FOUND = /\b(?:could ?n[o’']?t|could not|can ?not|can[’']?t|did ?n[’']?t|did not|unable to|was ?n[’']?t able to|not able to)\s+(?:find|locate|see)\b|\b(?:not|n[’']t|no\b.*) found\b|\bnah(?:i|in|ee) mil|नहीं मिल/iu;
+const LISTEN_AGAIN = 'Not finished yet. The name in the command was probably misheard. Look for a name on the page that sounds nearly the same and use it. If several are equally close, ask the user which one. If none is close, search again with a different spelling, the likely real one, never the same words. Call done only if that has already been tried.';
 
 export class NeedsAccess extends Error { constructor(public url: string) { super('Karta needs access to this site.'); } }
 /** The planner could not be reached or refused. */
@@ -36,6 +43,9 @@ type NewPending = Pending extends infer P ? P extends Pending ? Omit<P, 'id'> : 
 const SEND_LABELS = ['send', 'send message', 'send now', 'submit', 'submit form', 'submit application', 'भेजें', 'भेजो', 'जमा करें', 'सबमिट करें'];
 const EDITABLE = new Set(['textbox', 'searchbox', 'combobox']);
 const PAGE_ACTIONS = new Set(['click', 'type', 'select']);
+/** A site's own voice search. The planner mistakes it for a way to listen to the user, and it takes the microphone. */
+const VOICE_SEARCH = /search.*\bvoice\b|\bvoice\b.*search|बोलकर.*(खोज|सर्च)|(वॉइस|आवाज\u093c?).*(खोज|सर्च)/iu;
+const WANTS_VOICE_SEARCH = /\b(voice|mic|microphone)\b|बोलकर|वॉइस|आवाज|माइक/iu;
 
 export class Agent {
   state: TaskState = IDLE;
@@ -148,15 +158,20 @@ export class Agent {
   private async runPlanned(goal: string): Promise<string> {
     const history: HistoryItem[] = [];
     const profileKeys = await this.wait(this.deps.profileKeys());
+    const clicks = new Map<string, number>();
+    const typed = new Map<string, string>();
     let failures = 0;
+    let listenedAgain = false;
     for (let n = 0; n < MAX_ACTIONS; n++) {
-      const snapshot = await this.read();
+      const snapshot = withoutVoiceSearch(await this.read(), goal);
       let action: Action;
       try {
         const reply = await this.wait(this.deps.plan({ goal, snapshot, profileKeys, history }, this.abort!.signal));
         if (reply.model && this.state.planner !== reply.model) { this.state = { ...this.state, planner: reply.model }; this.emit(); }
         action = parseAction(reply.action);
         this.checkTarget(action, snapshot);
+        checkRepeat(action, snapshot, clicks);
+        checkRetype(action, snapshot, typed);
       } catch (e) {
         if (e instanceof PlannerUnavailable) {
           // Without a planner, a phrase that clearly names one control still works.
@@ -169,13 +184,24 @@ export class Agent {
         if (++failures >= MAX_FAILURES) throw new Halt('Stopped after three attempts in a row did not work.');
         continue;
       }
-      if (action.action === 'done') return action.summary;
+      if (action.action === 'done') {
+        // Repeating the command back means the planner made nothing of it, usually because it was misheard.
+        if (!history.length && clean(action.summary).toLowerCase() === clean(goal).toLowerCase()) throw new Halt('I didn’t catch that. Please say it again.');
+        // One wrong letter from speech recognition should not end the task, so the first "not found" is questioned.
+        if (!listenedAgain && NOT_FOUND.test(action.summary.normalize('NFC'))) {
+          listenedAgain = true;
+          history.push({ action: 'rejected', outcome: LISTEN_AGAIN });
+          continue;
+        }
+        return action.summary;
+      }
       if (action.action === 'ask_user') {
         history.push({ action: `asked: ${action.question}`, outcome: `user said: ${await this.ask(action.question, [])}` });
         continue;
       }
       const result = await this.perform(action, snapshot, goal, false);
       history.push({ action: describe(action, snapshot), outcome: result.outcome });
+      if (result.ok) noteTyping(action, snapshot, typed);
       failures = result.ok && result.verified !== false ? 0 : failures + 1;
       if (failures >= MAX_FAILURES) throw new Halt(`Stopped after three attempts in a row did not work. Last problem: ${result.outcome}`);
     }
@@ -197,9 +223,11 @@ export class Agent {
     const decision = evaluate(action, { snapshot: snap, goal, fromUser });
     const step = this.addStep(describe(action, snap), decision.effect);
     if (decision.handling === 'block') return this.endStep(step, { ok: false, outcome: decision.reason });
+    // A draft's headline waits until the contact is known, because the name may have been misheard.
+    if (action.action !== 'draft_message') this.announce(headline(action, snap));
 
     try {
-      if (action.action === 'draft_message') return this.endStep(step, await this.draft(action));
+      if (action.action === 'draft_message') return this.endStep(step, await this.draft(action, step));
       let approvedHash: string | undefined;
       if (decision.handling === 'confirm') {
         const approved = await this.approve(action, snap, decision.reason);
@@ -251,7 +279,7 @@ export class Agent {
     }
   }
 
-  private async draft(action: Extract<Action, { action: 'draft_message' }>): Promise<ActionResult> {
+  private async draft(action: Extract<Action, { action: 'draft_message' }>, step: number): Promise<ActionResult> {
     const contacts = await this.wait(this.deps.contacts());
     const match = findContact(action.to, contacts);
     const appName = APP_NAMES[action.app];
@@ -260,13 +288,20 @@ export class Agent {
     while (!contact) {
       const options = (match as { contacts: Contact[] }).contacts;
       const names = options.map((c) => (options.filter((o) => o.name === c.name).length > 1 ? `${c.name} (${c.phone ?? c.email ?? c.telegram ?? 'no details'})` : c.name));
-      const reply = await this.ask(`Which ${action.to} do you mean?`, names);
+      const similar = match.kind === 'similar';
+      const reply = await this.ask(similar ? `No contact is called “${action.to}”. ${names.length === 1 ? `Do you mean ${names[0]}?` : 'Who do you mean?'}` : `Which ${action.to} do you mean?`, names);
+      const decision = similar ? parseDecision(reply) : null;
+      if (decision === 'no') return { ok: false, outcome: `No saved contact is called “${action.to}”. Add them under My details.` };
+      if (decision === 'yes' && options.length === 1) { contact = options[0]!; break; }
       const again = findContact(reply, options);
       contact = options[names.indexOf(reply)] ?? (again.kind === 'one' ? again.contact : null);
     }
     const url = draftUrl(action.app, contact, action.text);
     const missing = { whatsapp: 'phone number', gmail: 'email address', telegram: 'Telegram username' }[action.app];
     if (!url) return { ok: false, outcome: `${contact.name} has no saved ${missing}.` };
+    const found = { ...action, to: contact.name };
+    this.state = { ...this.state, steps: this.state.steps.map((s) => (s.id === step ? { ...s, label: describe(found, null) } : s)) };
+    this.announce(headline(found, null));
     const opened = await this.wait(this.deps.navigate(url, true));
     return opened.ok ? { ...opened, outcome: `Opened a ${appName} draft to ${contact.name}. It has not been sent. Check it, then say “send it”.` } : opened;
   }
@@ -320,6 +355,8 @@ export class Agent {
 
   private must(r: ActionResult): string { if (!r.ok) throw new Halt(r.outcome); return r.outcome; }
 
+  private announce(doing: string): void { this.check(); this.state = { ...this.state, doing }; this.emit(); }
+
   private addStep(label: string, effect: Step['effect']): number {
     this.check();
     const id = ++this.stepId;
@@ -347,6 +384,40 @@ export class Agent {
   private emit(): void { this.deps.emit(this.state); }
 }
 
+function withoutVoiceSearch(snap: Snapshot, goal: string): Snapshot {
+  return WANTS_VOICE_SEARCH.test(goal.normalize('NFC')) ? snap : { ...snap, elements: snap.elements.filter((e) => !VOICE_SEARCH.test(e.name)) };
+}
+
+/** Refuse a click that has already been made from this same page state and led back to it. */
+function checkRepeat(action: Action, snap: Snapshot, clicks: Map<string, number>): void {
+  if (action.action !== 'click') return;
+  // Ids change with every reading, so controls are compared by position and content.
+  const key = JSON.stringify([snap.elements.findIndex((e) => e.id === action.element), snap.url, snap.text, snap.elements.map(({ id: _, ...rest }) => rest)]);
+  const times = clicks.get(key) ?? 0;
+  if (times >= MAX_REPEATS) throw new InvalidAction(`${describe(action, snap)} was already done ${times} times and the page is back where it was. Do something else, or call done.`);
+  clicks.set(key, times + 1);
+}
+
+/** One field across readings: ids change, and controls around it come and go. */
+function fieldKey(id: number, snap: Snapshot): string {
+  const el = snap.elements.find((e) => e.id === id);
+  const twins = snap.elements.filter((e) => e.role === el?.role && e.name === el?.name);
+  return JSON.stringify([snap.url, el?.role, el?.name, twins.findIndex((e) => e.id === id)]);
+}
+const typedValue = (a: Extract<Action, { action: 'type' }>) => (a.profile_key ? `profile:${a.profile_key}` : `text:${clean(a.text ?? '')}`);
+
+/** Refuse to type the same thing into the same field again. Pressing Enter this time is a new step, so that is allowed. */
+function checkRetype(action: Action, snap: Snapshot, typed: Map<string, string>): void {
+  if (action.action !== 'type' || action.submit || typed.get(fieldKey(action.element, snap)) !== typedValue(action)) return;
+  throw new InvalidAction(`${describe(action, snap)} is already done and the text is in the field. Do not type it again. If the command asks to send it, click the Send button, or type it with submit. Otherwise call done.`);
+}
+
+/** Clicking or pressing Enter may send or clear what was typed, so the same text may be needed again after that. */
+function noteTyping(action: Action, snap: Snapshot, typed: Map<string, string>): void {
+  if (action.action === 'click' || (action.action === 'type' && action.submit)) typed.clear();
+  else if (action.action === 'type') typed.set(fieldKey(action.element, snap), typedValue(action));
+}
+
 const ordinal = (n: number) => ['1st', '2nd', '3rd'][n - 1] ?? `${n}th`;
 const hostOf = (url: string) => { try { return new URL(url).hostname; } catch { return url; } };
 
@@ -365,5 +436,27 @@ export function describe(a: Action, snap: Snapshot | null): string {
     case 'draft_message': return `Draft a ${APP_NAMES[a.app]} message to ${a.to}`;
     case 'ask_user': return 'Ask you a question';
     case 'done': return 'Finish';
+  }
+}
+
+const short = (s: string) => { const c = Array.from(s.trim()); return c.length > 120 ? `${c.slice(0, 119).join('')}…` : c.join(''); };
+
+/** What Karta is doing, in the user's terms. Only for the panel: unlike `describe`, it includes the words being typed. */
+export function headline(a: Action, snap: Snapshot | null): string {
+  const el = 'element' in a ? snap?.elements.find((e) => e.id === a.element) : undefined;
+  const name = `“${el?.name || 'unlabelled control'}”`;
+  switch (a.action) {
+    case 'navigate': {
+      const url = new URL(a.url), query = /(^|\.)google\.com$/.test(url.hostname) && url.pathname === '/search' && url.searchParams.get('q');
+      return query ? `Searching Google for “${short(query)}”` : `Opening ${url.hostname.replace(/^www\./, '')}`;
+    }
+    case 'click': return `Clicking ${name}`;
+    case 'type': return a.profile_key || !a.text ? `Filling in ${name}` : el?.search ? `Searching for “${short(a.text)}”` : `Typing “${short(a.text)}” in ${name}`;
+    case 'select': return `Choosing “${a.option}” in ${name}`;
+    case 'scroll': return a.direction === 'top' || a.direction === 'bottom' ? `Scrolling to the ${a.direction}` : `Scrolling ${a.direction}`;
+    case 'switch_tab': return `Switching to the ${a.tab} tab`;
+    case 'fill_form': return 'Filling the form from your details';
+    case 'draft_message': return `${a.app === 'gmail' ? 'Emailing' : 'Texting'} ${a.to} “${short(a.text)}” on ${APP_NAMES[a.app]}`;
+    default: return describe(a, snap);
   }
 }

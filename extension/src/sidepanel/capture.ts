@@ -1,4 +1,4 @@
-import { encodeWav, Endpointer, loudness, NoiseFloor, RATE, Resampler } from '../core/audio';
+import { type Block, encodeWav, Endpointer, loudness, NoiseFloor, RATE, Resampler, tidy } from '../core/audio';
 
 // Chrome has this outside workers too, but TypeScript does not list it. It needs no AudioContext, which Chrome can hold back until a click.
 declare const MediaStreamTrackProcessor: new (init: { track: MediaStreamTrack }) => { readable: ReadableStream<AudioData> };
@@ -16,8 +16,7 @@ export interface Recording {
   cancel(): void;
 }
 
-interface Block { samples: Float32Array; loud: boolean; level: number }
-interface Active { chunks: Float32Array[]; end: Endpointer; settle(keep: boolean): void }
+interface Active { blocks: Block[]; end: Endpointer; settle(keep: boolean): void }
 
 /** An open microphone. Sound stays in memory, and only the last few seconds unless a command is being recorded. */
 export class Capture {
@@ -29,24 +28,28 @@ export class Capture {
   private closed = false;
 
   private constructor(private stream: MediaStream, private onLost: () => void) {
-    this.reader = new MediaStreamTrackProcessor({ track: stream.getAudioTracks()[0]! }).readable.getReader();
+    this.reader = new MediaStreamTrackProcessor({ track: this.track }).readable.getReader();
     void this.pump();
   }
 
   static async open(onLost: () => void): Promise<Capture> {
-    return new Capture(await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }), onLost);
+    // "all" removes everything the speakers play, where Chrome can. Older versions read it as plain `true`.
+    return new Capture(await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: { ideal: 'all' }, noiseSuppression: true } }), onLost);
   }
+
+  /** For Chrome's recognition. Left to open its own microphone, it hears the speakers too. */
+  get track(): MediaStreamTrack { return this.stream.getAudioTracks()[0]!; }
 
   /** `lookBack` keeps what was just said. `catchUp` also listens to it, for a command that began before recording did. */
   record({ lookBack = false, catchUp = false, begun = false }): Recording {
     this.active?.settle(false);
-    const active: Active = { chunks: lookBack ? this.recent.map((b) => b.samples) : [], end: new Endpointer(begun), settle: () => {} };
+    const active: Active = { blocks: lookBack ? this.recent : [], end: new Endpointer(begun), settle: () => {} };
     const missed = catchUp ? this.recent : [];
     this.recent = [];
     const done = new Promise<ArrayBuffer | null>((resolve) => {
       active.settle = (keep) => {
         if (this.active === active) this.active = null;
-        resolve(keep && active.chunks.length ? encodeWav(active.chunks) : null);
+        resolve(keep && active.blocks.length ? encodeWav(tidy(active.blocks, BLOCK_MS)) : null);
       };
     });
     if (this.closed) active.settle(false); else this.active = active;
@@ -96,7 +99,7 @@ export class Capture {
       if (this.recent.length > KEEP_MS / BLOCK_MS) this.recent.shift();
       return;
     }
-    this.active.chunks.push(block.samples);
+    this.active.blocks.push(block);
     const next = this.active.end.push(block.loud, BLOCK_MS, block.level);
     if (next !== 'more') this.active.settle(next === 'end');
   }

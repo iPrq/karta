@@ -1,6 +1,6 @@
 import { clean } from '../core/matcher';
 import type { Action, ActionResult, Profile, ProfileKey } from '../core/types';
-import { accessibleName, inViewport, isField, text, valueOf } from './dom';
+import { accessibleName, inViewport, isField, isSearch, text, valueOf } from './dom';
 import { fillForm, pickOption, setValue } from './formFill';
 import { mediaElement, preview, resolve, sensitive } from './snapshot';
 
@@ -59,6 +59,12 @@ function pressEnter(el: HTMLElement) {
   if (carryOn && form && !(el instanceof HTMLTextAreaElement)) form.requestSubmit();
 }
 
+/** Wait for the page to catch up. Rich editors apply typing, and clear a sent message, a moment later. */
+async function until(done: () => boolean, ms = 1000): Promise<boolean> {
+  for (const end = Date.now() + ms; !done(); await wait(25)) if (Date.now() > end) return false;
+  return true;
+}
+
 export interface ExecuteRequest { action: Action; version: string; approvedHash?: string; profile?: Profile }
 
 export async function execute({ action, version, approvedHash, profile = {} }: ExecuteRequest): Promise<ActionResult> {
@@ -87,13 +93,21 @@ export async function execute({ action, version, approvedHash, profile = {} }: E
       if ((el as HTMLInputElement).readOnly || el.disabled) return fail(`“${name}” cannot be edited.`);
       setValue(el, value);
     } else {
+      const url = location.href;
       el.focus();
       getSelection()?.selectAllChildren(el);
+      // Editors such as Lexical, used by Instagram, learn of the selection from an event and drop text typed before it.
+      await wait(50);
+      if (resolve(action.element, version) !== el || location.href !== url) return STALE;
       document.execCommand('insertText', false, value);
     }
-    if (clean(valueOf(el)) !== clean(value)) return fail(`“${name}” did not keep the text.`);
+    if (!(await until(() => clean(valueOf(el)) === clean(value)))) return fail(`“${name}” did not keep the text.`);
     if (!action.submit) return { ok: true, verified: true, outcome: `Filled “${name}”.` };
+    // The wait above may have let the page swap this control for another.
+    if (resolve(action.element, version) !== el) return STALE;
     const verified = await observe(() => pressEnter(el));
+    // Say so plainly, or the planner takes the empty box for a failure and sends the message again.
+    if (verified && !isSearch(el) && (await until(() => el.isConnected && !valueOf(el)))) return { ok: true, verified, outcome: `Filled “${name}” and pressed Enter. The box is empty again, so the message was sent.` };
     return { ok: true, verified, outcome: verified ? `Filled “${name}” and pressed Enter.` : `Pressed Enter in “${name}”, but the page showed no change.` };
   }
 

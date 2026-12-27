@@ -5,10 +5,18 @@ import { parseLocal } from '../../src/core/localCommands';
 import { choose, dice } from '../../src/core/matcher';
 import { evaluate, isRestrictedUrl, isSensitiveField } from '../../src/core/policy';
 import { parseAction } from '../../src/core/tools';
+import { text } from '../../src/content/dom';
 import { matchProfileKey } from '../../src/content/formFill';
 import type { PageElement, Snapshot } from '../../src/core/types';
 
 const labels = ['Play lecture', 'Play lecture preview', 'Save notes'];
+describe('page text', () => {
+  it('never keeps half an emoji', () => {
+    expect(text('hi 😀 there', 4)).toBe('hi ');
+    expect(text('hi 😀 there', 5)).toBe('hi 😀');
+  });
+});
+
 describe('matcher (report section 4.6)', () => {
   it('scores the worked example', () => expect(labels.map((l) => dice('play lecture', l))).toEqual([1, 0.8, 0]));
   it('passes Listing 2', () => {
@@ -107,6 +115,14 @@ describe('contacts and profile', () => {
   it('never guesses between two Rahuls', () => {
     expect(findContact('Rahul', people).kind).toBe('many'); expect(findContact('rahul das', people)).toMatchObject({ kind: 'one', contact: { id: '1' } }); expect(findContact('Vik', people).kind).toBe('none');
   });
+  it.each(['Pahul', 'Pehel', 'pahol', 'पहल'])('offers Pahal for %s, but never assumes it', (said) => {
+    expect(findContact(said, [...people, { id: '4', name: 'Pahal Shah' }])).toMatchObject({ kind: 'similar', contacts: [{ id: '4' }] });
+  });
+  it('does not offer names that sound different', () => { for (const n of ['Paul', 'Priya', 'a']) expect(findContact(n, people).kind).toBe('none'); });
+  it.each(['Text. Pahal. I will be late.', 'text Pahal I will be late'])('reads a message with pauses: %s', (said) => {
+    expect(parseLocal(said)).toMatchObject({ action: { action: 'draft_message', to: 'Pahal', text: 'I will be late' } });
+  });
+  it('does not make up a message for a bare name', () => expect(parseLocal('Text. Pahal.')).toBeNull());
   it('builds drafts only with a saved detail', () => {
     expect(draftUrl('whatsapp', people[0]!, 'a&b')).toBe('https://web.whatsapp.com/send?phone=919876543210&text=a%26b'); expect(draftUrl('gmail', people[0]!, 'x')).toBeNull();
   });

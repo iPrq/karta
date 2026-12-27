@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encodeWav, Endpointer, loudness, NoiseFloor, Resampler } from '../../src/core/audio';
+import { encodeWav, Endpointer, loudness, NoiseFloor, Resampler, tidy } from '../../src/core/audio';
 import { findWake, parseDecision } from '../../src/core/wake';
 
 describe('findWake', () => {
@@ -33,20 +33,20 @@ describe('Endpointer', () => {
     for (const [loud, ms] of parts) for (let i = 0; i < ms; i += 50) { t += 50; const r = e.push(loud, 50); if (r !== 'more') return [r, t]; }
     return ['more', t];
   };
-  it('ends after the silence that follows speech', () => expect(run(new Endpointer(), [false, 1000], [true, 1000], [false, 3000])).toEqual(['end', 2800]));
-  it('rides over short pauses', () => expect(run(new Endpointer(), [true, 500], [false, 600], [true, 500], [false, 2000])).toEqual(['end', 2400]));
+  it('ends after the silence that follows speech', () => expect(run(new Endpointer(), [false, 1000], [true, 1000], [false, 3000])).toEqual(['end', 3200]));
+  it('rides over short pauses', () => expect(run(new Endpointer(), [true, 500], [false, 1000], [true, 500], [false, 2000])).toEqual(['end', 3200]));
   it('gives up when nobody speaks', () => expect(run(new Endpointer(), [false, 9000])).toEqual(['empty', 6000]));
   it('ignores a click', () => expect(run(new Endpointer(), [true, 50], [false, 9000])).toEqual(['empty', 6000]));
-  it('ends soon when the command was already said', () => expect(run(new Endpointer(true), [false, 9000])).toEqual(['end', 800]));
+  it('ends soon when the command was already said', () => expect(run(new Endpointer(true), [false, 9000])).toEqual(['end', 1200]));
   it('ends although a noisy room is never quite silent', () => {
     const e = new Endpointer(); let t = 0, r = 'more';
     for (; t < 1000; t += 50) e.push(true, 50, 0.1);
     for (; r === 'more' && t < 9000; t += 50) r = e.push(true, 50, 0.01);
-    expect([r, t]).toEqual(['end', 1800]);
+    expect([r, t]).toEqual(['end', 2200]);
     const clicks = new Endpointer(); t = 0; r = 'more';
     for (; t < 1000; t += 50) clicks.push(true, 50);
     for (; r === 'more' && t < 9000; t += 50) r = clicks.push(t % 300 === 0, 50);
-    expect([r, t]).toEqual(['end', 1800]);
+    expect([r, t]).toEqual(['end', 2200]);
   });
   it('has a limit', () => expect(run(new Endpointer(), [true, 60_000])).toEqual(['end', 30_000]));
 });
@@ -67,6 +67,15 @@ it('resamples 48 kHz to 16 kHz across uneven chunks', () => {
   for (let i = 0; i < 100; i++) { const out = r.push(new Float32Array(441).fill(0.5), 44_100); n += out.length; expect(out.every((s) => s === 0.5)).toBe(true); }
   expect(n).toBe(16_000);
   expect([...new Resampler().push(new Float32Array([0, 0.5, 1, 1, 1, 1]), 48_000)]).toEqual([0.5, 1]);
+});
+
+it('tidy trims silence, keeps pauses, and raises a quiet voice', () => {
+  const b = (loud: boolean, n: number) => Array.from({ length: n }, () => ({ samples: new Float32Array(1).fill(loud ? 0.25 : 0), loud, level: loud ? 0.25 : 0 }));
+  const out = tidy([...b(false, 40), ...b(true, 4), ...b(false, 15), ...b(true, 4), ...b(false, 24)], 50);
+  expect(out.length).toBe(8 + 4 + 15 + 4 + 8);
+  expect(out[8]![0]).toBeCloseTo(0.9);
+  expect(tidy(b(false, 5), 50).length).toBe(5);
+  expect(tidy([{ samples: new Float32Array([0.01]), loud: true, level: 0.01 }], 50)[0]![0]).toBeCloseTo(0.08);
 });
 
 it('writes a WAV header and clips', () => {

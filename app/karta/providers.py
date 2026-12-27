@@ -84,8 +84,9 @@ async def attempt[T](job: str, provider: str, model: str, seconds: float, send: 
     except (httpx2.TransportError, openai.APIConnectionError):
         status = "unreachable"
         raise ProviderError("unreachable", provider) from None
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError, openai.OpenAIError):
-        status = "unusable reply"
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, openai.OpenAIError) as e:
+        # The type tells a bad reply from a request that failed before it was sent. The message could hold content.
+        status = f"unusable reply ({type(e).__name__})"
         raise ProviderError("malformed", provider) from None
     except asyncio.CancelledError:
         status = "cancelled"

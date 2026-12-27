@@ -21,7 +21,7 @@ export class WakeListener {
   private retry: ReturnType<typeof setTimeout> | undefined;
 
   /** `heard` gets the words after "Hey Karta" so far, and whether Chrome has finished with them. */
-  constructor(private onlineLang: string, private on: { mode(m: WakeMode): void; heard(rest: string, final: boolean): void }) {}
+  constructor(private track: MediaStreamTrack, private onlineLang: string, private on: { mode(m: WakeMode): void; heard(rest: string, final: boolean): void }) {}
 
   async start(): Promise<void> {
     this.running = true;
@@ -113,7 +113,7 @@ export class WakeListener {
       this.retry = setTimeout(() => this.listen(), failed ? Math.min(30_000, 250 * 2 ** this.failures) : 150);
     };
     this.session = r;
-    try { r.start(); } catch { failed = true; r.onend(); return; }
+    try { r.start(this.track); } catch { failed = true; r.onend(); return; }
     if (!this.failures) this.on.mode(local ? 'local' : 'google');
   }
 }

@@ -17,7 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Settings
 from .graph import Planner, brains
-from .planner import PlanRequest
+from .planner import PlanRequest, Text
 from .providers import ProviderError
 from .speech import Voice, transcribe
 
@@ -29,7 +29,7 @@ AUDIO_TYPES = {".webm", ".ogg", ".wav", ".mp3", ".m4a", ".mp4", ".flac"}
 
 
 class SpeakRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=2000)
+    text: Text = Field(min_length=1, max_length=2000)
 
 
 class Gate:

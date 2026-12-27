@@ -31,10 +31,12 @@ Practice pages: run `npm run pages` in `extension`, then open http://localhost:5
 
 ## Talking to Karta
 
-With the panel open, say "Hey Karta" and your command, in one breath or with a pause. Karta stops listening when you do, shows what it heard and starts at once. The mic button works without "Hey Karta".
+With the panel open, say "Hey Karta" and your command, in one breath or with a pause. Karta stops listening when you do, shows what it is doing and starts at once. The mic button works without "Hey Karta".
 
 - **The panel must be open.** Chrome opens a side panel only after a click or a shortcut, never a voice.
 - **The text box** appears when voice is not working, or through **Type instead**.
+- **Names** that are misheard are matched by sound to your saved contacts on this computer. Karta asks before using one.
+- **Pauses** of up to about a second are fine. After that Karta takes the command as finished.
 - **Approvals need a button press**, because a video or someone nearby could say "yes". A spoken "no" does cancel.
 - **"Hey Karta, stop"** works at any time, including while Karta is speaking.
 - To keep the microphone off until you press the button, turn off **Listen for "Hey Karta"** in My details.

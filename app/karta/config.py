@@ -21,7 +21,8 @@ class Settings:
     planner_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
     backup_model: str = "openai/gpt-oss-120b"
     use_backup: bool = True
-    listen_model: str = "whisper-large-v3-turbo"
+    listen_model: str = "whisper-large-v3"
+    backup_listen_model: str = "whisper-large-v3-turbo"  # Less accurate, but Groq counts its daily limit separately.
     voice_model: str = "canopylabs/orpheus-v1-english"
     voice: str = "hannah"
     extension_ids: frozenset[str] = frozenset()

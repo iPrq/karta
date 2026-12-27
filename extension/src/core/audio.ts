@@ -41,6 +41,23 @@ export function encodeWav(chunks: Float32Array[], rate = RATE): ArrayBuffer {
   return buffer;
 }
 
+/** One short stretch of sound. */
+export interface Block { samples: Float32Array; loud: boolean; level: number }
+
+const PAD_MS = 400;
+const MOST_GAIN = 8;
+
+/** Cuts the silence around speech and raises a quiet voice. Whisper makes up or repeats words when given silence. */
+export function tidy(blocks: Block[], blockMs: number): Float32Array[] {
+  const first = blocks.findIndex((b) => b.loud), last = blocks.findLastIndex((b) => b.loud);
+  const pad = Math.ceil(PAD_MS / blockMs);
+  const kept = (first < 0 ? blocks : blocks.slice(Math.max(0, first - pad), last + 1 + pad)).map((b) => b.samples);
+  let peak = 0;
+  for (const c of kept) for (const s of c) peak = Math.max(peak, Math.abs(s));
+  const gain = first < 0 || !peak ? 1 : Math.min(MOST_GAIN, Math.max(1, 0.9 / peak));
+  return gain === 1 ? kept : kept.map((c) => c.map((s) => s * gain));
+}
+
 const QUIETEST = 0.008;
 const FLOOR_MS = 4000;
 /** The most that can pass for background. Without a limit, someone who speaks the moment the microphone opens is taken for noise. */
@@ -61,7 +78,8 @@ export class NoiseFloor {
   }
 }
 
-export const LIMITS = { startMs: 6000, silenceMs: 800, maxMs: 30_000, speechMs: 200 };
+/** `silenceMs`: people pause between a name and the message, so a shorter wait cuts commands in half. */
+export const LIMITS = { startMs: 6000, silenceMs: 1200, maxMs: 30_000, speechMs: 200 };
 
 /** Sound this short is a click or a bump, not someone carrying on. */
 const BLIP_MS = 100;

@@ -113,13 +113,15 @@ export type Pending =
 export interface TaskState {
   status: 'idle' | 'running' | 'waiting' | 'done' | 'stopped' | 'failed';
   goal: string;
+  /** What Karta is doing, for the panel's headline. The transcript is never shown, as it can be misheard. */
+  doing: string;
   steps: Step[];
   pending: Pending | null;
   summary: string;
   planner?: string;
 }
 
-export const IDLE: TaskState = { status: 'idle', goal: '', steps: [], pending: null, summary: '' };
+export const IDLE: TaskState = { status: 'idle', goal: '', doing: '', steps: [], pending: null, summary: '' };
 
 export type PanelMessage =
   | { type: 'run'; goal: string }

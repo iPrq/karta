@@ -47,7 +47,6 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
   const [status, setStatus] = useState<SpeechStatus>('idle');
   const [waiting, setWaiting] = useState<Waiting>('off');
   const [mic, setMic] = useState<MicAccess>('unknown');
-  const [heard, setHeard] = useState('');
   const [error, setError] = useState('');
   const [broken, setBroken] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -78,7 +77,7 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
     if (busy.current) return;
     busy.current = true;
     cancelled.current = false;
-    setError(''); setHeard(already); setStatus('listening');
+    setError(''); setStatus('listening');
     hush(); // Or the microphone hears Karta.
     let own: Capture | null = null;
     try {
@@ -96,14 +95,13 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
       const wholeSentence = new Promise<string>((r) => { settled = r; });
       onWakeWords.current = (rest, final) => {
         words = rest;
-        setHeard(rest);
         if (rest) recording.current?.begin();
         if (final) settled(rest);
       };
 
       if (!(await backendHasSpeech())) {
         if (cancelled.current) return;
-        rec.cancel(); own?.close();
+        rec.cancel();
         // Local listening is English only, so it cannot be trusted with a Hindi command.
         const usable = woke && !(latest.current.waiting === 'local' && latest.current.settings.language === 'hi');
         let text = '';
@@ -113,7 +111,7 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
         }
         if (!text && !cancelled.current) {
           await wake.current?.pause();
-          text = await recognise(latest.current.settings.language, setHeard, (stop) => { finish.current = stop; });
+          text = await recognise(source.track, latest.current.settings.language, (stop) => { finish.current = stop; });
         }
         if (cancelled.current) return;
         text = findWake(text, true) ?? text;
@@ -131,12 +129,12 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
         if (cancelled.current) return;
         const rest = findWake(written, !woke || turn > 0);
         // Whisper has to agree that "Hey Karta" was said, or a stray sound could become a command.
-        if (woke && !turn && rest === null) { if (written) setError(AGAIN); return; }
+        if (woke && !turn && rest === null) { setError(AGAIN); return; }
         const text = rest ?? written;
         if (text) { run(text); return; }
         if (rest === null || turn) { setError('Nothing was heard. Try again.'); return; }
         // Only "Hey Karta" so far. The command comes next.
-        setHeard(''); setStatus('listening');
+        setStatus('listening');
         rec = record({ catchUp: true });
       }
     } catch (e) { if (alive.current && !cancelled.current) fail(e); }
@@ -145,7 +143,7 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
       recording.current = null; finish.current = null; onWakeWords.current = null;
       busy.current = false;
       wake.current?.resume();
-      setStatus('idle'); setHeard('');
+      setStatus('idle');
     }
   }, [hush, fail, run]);
 
@@ -192,7 +190,7 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
         source = await Capture.open(() => { capture.current = null; over.abort(); setWaiting('off'); fail(new Broken('The microphone was disconnected. Connect one, or type your command.')); });
         if (!over.signal.aborted) {
           capture.current = source;
-          ear = wake.current = new WakeListener(online, { mode: setWaiting, heard: (rest, final) => onWake.current(rest, final) });
+          ear = wake.current = new WakeListener(source.track, online, { mode: setWaiting, heard: (rest, final) => onWake.current(rest, final) });
           void ear.start();
           await new Promise<void>((done) => over.signal.addEventListener('abort', () => done(), { once: true }));
         }
@@ -212,11 +210,11 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
     await listen(false);
   }, [mic, listen]);
 
-  return { status, waiting, mic, heard, error, toggle, clearError: () => setError(''), broken: broken || waiting === 'failed' || mic === 'prompt' || mic === 'denied' };
+  return { status, waiting, mic, error, toggle, clearError: () => setError(''), broken: broken || waiting === 'failed' || mic === 'prompt' || mic === 'denied' };
 }
 
 /** One sentence through Chrome's recognition, which usually sends it to Google. */
-function recognise(language: Settings['language'], onHeard: (text: string) => void, onStop: (stop: () => void) => void): Promise<string> {
+function recognise(track: MediaStreamTrack, language: Settings['language'], onStop: (stop: () => void) => void): Promise<string> {
   const Class = recognitionClass();
   if (!Class) throw new Broken('Speech recognition is not available here. Type your command instead.');
   return new Promise((resolve, reject) => {
@@ -226,13 +224,13 @@ function recognise(language: Settings['language'], onHeard: (text: string) => vo
     r.continuous = false;
     let text = '', problem = '';
     const timer = setTimeout(() => r.stop(), MAX_MS);
-    r.onresult = (e) => { text = Array.from(e.results, (x) => x[0]!.transcript).join(' ').trim(); onHeard(text); };
+    r.onresult = (e) => { text = Array.from(e.results, (x) => x[0]!.transcript).join(' ').trim(); };
     r.onerror = (e) => {
       if (e.error === 'no-speech' || e.error === 'aborted') return;
       problem = e.error === 'network' ? 'Chrome speech recognition needs internet. Type your command instead.' : 'Speech recognition stopped. Try again, or type your command.';
     };
     r.onend = () => { clearTimeout(timer); if (problem) reject(new Broken(problem)); else resolve(text); };
     onStop(() => r.stop());
-    r.start();
+    r.start(track);
   });
 }

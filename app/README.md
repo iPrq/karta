@@ -5,7 +5,7 @@ A local service that keeps the API keys and connects the extension to NVIDIA and
 | Job | Service |
 |---|---|
 | Planning | NVIDIA `nemotron-3.5-super-vl-120b-a12b`, with Groq `gpt-oss-120b` as backup |
-| Listening | Groq `whisper-large-v3-turbo` |
+| Listening | Groq `whisper-large-v3`, with `whisper-large-v3-turbo` once its daily limit is reached |
 | Speaking | Groq `orpheus-v1-english`, English only |
 
 Planning is a LangGraph graph (`karta/graph.py`) that calls the models through LangChain: ask NVIDIA, retry once if that could help, then ask Groq. Listening and speaking call Groq directly.
@@ -40,7 +40,7 @@ Errors come back as `{"detail": "..."}`, worded for the user.
 ## Free limits
 
 - **Speaking:** Groq lists 100 requests and 3,600 tokens a day. One character counted as one token when tested, so expect about 3,600 characters a day, or 18 replies at the full 200 characters. Repeated replies are reused until the backend restarts.
-- **Listening and backup planning:** Groq lists 100 requests a day for each.
+- **Listening and backup planning:** Groq lists 100 requests a day for each. Listening has 100 on each of its two models. Each command takes one request. `auto` is sent to Whisper as Hindi, which also writes English and Hinglish correctly; left to guess, it picks random languages.
 - For the paired test tasks, set `KARTA_BACKUP=off` so every run uses the same model.
 
 ## Test

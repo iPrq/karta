@@ -95,6 +95,27 @@ test('sends only the exact approved draft', async ({ site, panel }) => {
   await expect.poll(() => site.evaluate(() => (window as any).sent)).toEqual(['Something else']);
 });
 
+test('types into a rich chat box that updates late, and reports the message as sent', async ({ site, panel }) => {
+  const box = (b: any) => b.page.elements.find((x: any) => x.name === 'Message...');
+  planner = (b) => (/message was sent/.test(b.history.at(-1)?.outcome) ? { action: 'done', summary: 'Sent.' } : { action: 'type', element: box(b).id, target: 'Message...', text: 'Hai', submit: true });
+  await site.goto(`${SITE}/chat.html`); await say(site, panel, 'greet this person with hai');
+  await panel.getByRole('region', { name: 'Approval needed' }).getByRole('button', { name: 'Press Enter' }).click();
+  await expect(panel.locator('.summary')).toHaveText('Sent.');
+  expect(await site.evaluate(() => (window as any).sent)).toEqual(['Hai']); await expect(panel.locator('.route li')).toHaveCount(1);
+  // An old draft is replaced, not added to.
+  await site.evaluate(() => (window as any).draft('old words'));
+  planner = (b) => (b.history.length ? { action: 'done', summary: 'Typed.' } : { action: 'type', element: box(b).id, target: 'Message...', text: 'New words' });
+  await say(site, panel, 'write new words in there'); await expect(panel.locator('.summary')).toHaveText('Typed.');
+  await expect(site.getByRole('textbox')).toHaveText('New words');
+  // A planner that keeps typing the same thing is told so, and then sends it once.
+  planner = (b) => (/message was sent/.test(b.history.at(-1)?.outcome) ? { action: 'done', summary: 'Sent once.' }
+    : { action: 'type', element: box(b).id, target: 'Message...', text: 'Hi', ...(b.history.at(-1)?.action === 'rejected' && { submit: true }) });
+  await say(site, panel, 'greet this person with hi');
+  await panel.getByRole('region', { name: 'Approval needed' }).getByRole('button', { name: 'Press Enter' }).click();
+  await expect(panel.locator('.summary')).toHaveText('Sent once.');
+  expect(await site.evaluate(() => (window as any).sent)).toEqual(['Hai', 'Hi']); await expect(panel.locator('.route li')).toHaveCount(2);
+});
+
 test('stop leaves the message unsent', async ({ site, panel }) => {
   await site.goto(`${SITE}/message.html`); await say(site, panel, 'send it');
   await expect(panel.getByRole('region', { name: 'Approval needed' })).toBeVisible();
@@ -199,7 +220,7 @@ test.describe('spoken replies', () => {
 });
 
 test('panel screens', async ({ panel }) => {
-  await expect(panel.getByText('What should I do on this page?')).toBeVisible();
+  await expect(panel.getByRole('textbox', { name: 'Your command' })).toBeVisible();
   expect(await panel.evaluate(() => getComputedStyle(document.body).fontSize)).toBe('16px');
   await panel.evaluate(() => document.fonts.ready); await panel.screenshot({ path: 'test-results/welcome.png' });
   await panel.emulateMedia({ colorScheme: 'dark' }); await panel.screenshot({ path: 'test-results/welcome-dark.png' });
@@ -218,7 +239,8 @@ test.describe('voice', () => {
     await panel.addInitScript(({ local, mic }) => {
       const w = window as any; w.sessions = [];
       navigator.permissions.query = async () => Object.assign(new EventTarget(), { state: mic }) as any;
-      navigator.mediaDevices.getUserMedia = async () => {
+      navigator.mediaDevices.getUserMedia = async (asked) => {
+        w.asked = asked;
         if (w.noMic) throw new DOMException('none', 'NotFoundError');
         const ctx = new AudioContext(), tone = ctx.createOscillator(), gain = ctx.createGain(), out = ctx.createMediaStreamDestination();
         gain.gain.value = 0; tone.connect(gain).connect(out); tone.start(); w.noise = (on: boolean) => { gain.gain.value = on ? 0.3 : 0; };
@@ -227,7 +249,7 @@ test.describe('voice', () => {
       class Fake {
         processLocally = false; phrases: unknown[] = []; onresult: any; onerror: any; onend: any; lang = '';
         static available = async () => local; static install = async () => local !== 'broken';
-        start() { w.sessions.push(this); w.live = this; }
+        track: any; start(track: any) { this.track = track; w.sessions.push(this); w.live = this; }
         stop() { this.abort(); }
         abort() { if (w.live === this) w.live = null; setTimeout(() => this.onend?.()); }
       }
@@ -255,6 +277,26 @@ test.describe('voice', () => {
     await panel.getByRole('button', { name: 'Use voice' }).click(); await expect(box(panel)).toBeHidden();
   });
 
+  test('never listens through a microphone that hears the speakers', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = null;
+    expect(await panel.evaluate(() => (window as any).asked.audio.echoCancellation)).toEqual({ ideal: 'all' });
+    // The mic button without the backend uses Chrome's recognition for the command as well.
+    await panel.evaluate(() => (document.querySelector('.mic') as HTMLElement).click()); await panel.waitForFunction(() => (window as any).live?.continuous === false);
+    expect(await panel.evaluate(() => (window as any).sessions.map((s: any) => [s.track?.kind, s.track?.readyState]))).toEqual([['audio', 'live'], ['audio', 'live']]);
+  });
+
+  test('starts with only a big mic, which fits any panel size', async ({ panel }) => {
+    await ears(panel, { settings: { wakeWord: false } }); await expect(panel.locator('.talk-line')).toHaveText('Tap the mic and speak');
+    await expect(panel.locator('main')).toBeHidden(); await panel.evaluate(() => document.fonts.ready);
+    for (const [name, width, height] of [['home', 380, 780], ['home-narrow', 300, 600], ['home-short', 380, 360]] as const) {
+      await panel.setViewportSize({ width, height }); await panel.screenshot({ path: `test-results/${name}.png` });
+      const mic = (await panel.locator('.mic').boundingBox())!; expect([mic.width, mic.height]).toEqual([112, 112]);
+      expect(Math.abs(mic.x + mic.width / 2 - width / 2)).toBeLessThan(10);
+      await expect(panel.getByRole('button', { name: 'Type instead' })).toBeInViewport({ ratio: 1 });
+    }
+    await panel.setViewportSize({ width: 380, height: 780 }); await panel.emulateMedia({ colorScheme: 'dark' }); await panel.screenshot({ path: 'test-results/home-dark.png' });
+  });
+
   test('says so when Google is the one listening', async ({ panel }) => {
     await ears(panel, { local: 'unavailable' }); await waits(panel); await expect(panel.getByText('Google is listening for “Hey Karta”.')).toBeVisible();
     await panel.getByRole('button', { name: 'Type instead' }).click(); await expect(panel.getByText('Google is listening for “Hey Karta”.')).toBeVisible();
@@ -264,7 +306,7 @@ test.describe('voice', () => {
     await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta, click play lecture.'];
     await site.bringToFront(); await noise(panel, 500); await hear(panel, 'hey karta click play');
     await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']);
-    await expect(panel.locator('.plate-goal')).toHaveText('click play lecture.'); expect(written).toHaveLength(1); expect(written[0]).toContain('WAVEfmt');
+    await expect(panel.locator('.plate-goal')).toHaveText('Clicking “Play lecture”'); expect(written).toHaveLength(1); expect(written[0]).toContain('WAVEfmt');
     await waits(panel);
   });
 
@@ -280,7 +322,7 @@ test.describe('voice', () => {
     await site.bringToFront(); await noise(panel, 300); await hear(panel, `hey${' karta'.repeat(100)}`);
     await expect(panel.locator('.talk-line')).toHaveText('Listening…'); await noise(panel, 300);
     await expect.poll(() => written.length).toBe(1); await noise(panel, 500);
-    await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']); await expect(panel.locator('.plate-goal')).toHaveText('click play lecture');
+    await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']); await expect(panel.locator('.plate-goal')).toHaveText('Clicking “Play lecture”');
   });
 
   test('keeps a command said while “Hey Karta” is still being written down', async ({ site, panel }) => {

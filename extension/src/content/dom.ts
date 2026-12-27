@@ -1,6 +1,7 @@
 import type { Role } from '../core/types';
 
-export const text = (s: string | null | undefined, max = 80) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+/** Tidied and cut to `max`. A cut through an emoji drops it, because half of one cannot be sent. */
+export const text = (s: string | null | undefined, max = 80) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, '');
 
 export type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
 export const isField = (el: Element): el is Field =>

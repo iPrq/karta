@@ -6,13 +6,20 @@ import httpx2
 
 from .config import Settings
 from .planner import estimate_tokens
-from .providers import GROQ, with_retry
+from .providers import GROQ, ProviderError, with_retry
 
 PROMPT_TOKENS = 224  # Whisper's limit for its prompt.
+# Whisper leans towards words in its prompt. Without these it writes "neeche scroll karo" as "Nicha Scroll Kuro".
+VOCABULARY = "Message Rahul on WhatsApp, scroll down, neeche scroll karo, open Gmail, YouTube kholo, open NPTEL, Rahul ko bolo main late hoon, form bharo."
+# For people who chose English, so nothing leans towards Hindi.
+ENGLISH_VOCABULARY = "Message Rahul on WhatsApp, scroll down, open Gmail, click Submit, search for DBMS notes, open NPTEL, pause the video, fill this form."
 MAX_SPOKEN = 200  # Orpheus's limit, in characters.
 CACHE_SIZE = 50
 
-_ARABIC = re.compile(r"[\u0600-\u06ff]")
+# Letters that are neither Latin nor Devanagari.
+_OTHER_SCRIPT = re.compile(r"[\u0370-\u08ff\u0980-\u1cff\u3040-\ud7ff]")
+# Whisper's average confidence. For plain noise it wrote "Rahul", from the prompt, at -0.8. Clear commands scored above -0.5.
+UNSURE = -0.75
 # Common Hindi words that are not also English words, so "to", "main", "the" and "is" are left out.
 _HINGLISH = frozenset(
     "aap aapka aapke aapki apna apne apni aur bata batao bhej bheja bhejo bhejna chahiye diya dijiye gaya gayi gaye "
@@ -22,7 +29,7 @@ _HINGLISH = frozenset(
 )
 
 # What Whisper writes for silence. None of these is a command.
-_SILENCE = {"thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching", "thank you for watching", "you", "bye", "धन्यवाद", "शुक्रिया"}
+_SILENCE = {"thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching", "thank you for watching", "you", "bye", "obrigado", "obrigada", "धन्यवाद", "शुक्रिया"}
 
 
 def _auth(s: Settings) -> dict[str, str]:
@@ -38,34 +45,40 @@ def _clean_transcript(text: str) -> str:
     return text.strip() if any(c.isalnum() for c in words) and words not in _SILENCE else ""
 
 
-def _hint_prompt(hints: str) -> str:
-    """As many comma-separated names as fit in Whisper's prompt."""
+def _hint_prompt(hints: str, language: str = "auto") -> str:
+    """The usual command words, and as many comma-separated names as still fit in Whisper's prompt."""
+    vocabulary = ENGLISH_VOCABULARY if language == "en" else VOCABULARY
+    room = PROMPT_TOKENS - estimate_tokens(vocabulary) - 1
     kept: list[str] = []
     for name in (h.strip() for h in hints.split(",")):
-        if name and estimate_tokens(", ".join([*kept, name])) <= PROMPT_TOKENS:
+        if name and estimate_tokens(", ".join([*kept, name])) <= room:
             kept.append(name)
-    return ", ".join(kept)
+    return " ".join(filter(None, [", ".join(kept), vocabulary]))
 
 
 async def transcribe(client: httpx2.AsyncClient, s: Settings, audio: bytes, filename: str, language: str, hints: str) -> str:
-    async def listen(lang: str) -> str:
-        data = {"model": s.listen_model, "response_format": "json", "temperature": "0"}
-        if lang != "auto":
-            data["language"] = lang
-        if prompt := _hint_prompt(hints):
-            data["prompt"] = prompt
+    """What was said, or nothing when it was silence, a guess, or not English or Hindi."""
+    # Left to choose, Whisper takes a short command for any language at all. Told "Hindi", it still writes
+    # English and Hinglish as they were said. Told "English", it turns Hinglish into made-up English.
+    data = {"response_format": "verbose_json", "temperature": "0", "prompt": _hint_prompt(hints, language), "language": "en" if language == "en" else "hi"}
 
+    async def ask(model: str) -> str:
         async def send() -> str:
-            r = await client.post(f"{GROQ}/audio/transcriptions", headers=_auth(s), data=data, files={"file": (filename, audio)}, timeout=13)
-            return _clean_transcript(r.raise_for_status().json()["text"])
+            r = await client.post(f"{GROQ}/audio/transcriptions", headers=_auth(s), data={"model": model, **data}, files={"file": (filename, audio)}, timeout=13)
+            reply = r.raise_for_status().json()
+            scores = [float(x["avg_logprob"]) for x in reply.get("segments") or [] if "avg_logprob" in x]
+            if (scores and max(scores) < UNSURE) or _OTHER_SCRIPT.search(reply["text"]):
+                return ""
+            return _clean_transcript(reply["text"])
 
-        return await with_retry("listen", "Groq", s.listen_model, 13, send)
+        return await with_retry("listen", "Groq", model, 13, send)
 
-    text = await listen(language)
-    # Spoken Hindi and Urdu sound alike. Karta's users mean Hindi.
-    if language == "auto" and _ARABIC.search(text):
-        text = await listen("hi")
-    return text
+    try:
+        return await ask(s.listen_model)
+    except ProviderError as e:
+        if e.kind not in {"limit", "gone"} or s.listen_model == s.backup_listen_model:
+            raise
+        return await ask(s.backup_listen_model)
 
 
 # ---- Speaking -----------------------------------------------------------

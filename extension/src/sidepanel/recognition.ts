@@ -4,7 +4,8 @@ export interface RecognitionResults { length: number; [i: number]: { isFinal: bo
 
 export interface Recognition {
   lang: string; interimResults: boolean; continuous: boolean; processLocally?: boolean;
-  start(): void; stop(): void; abort(): void;
+  /** Chrome before about version 135 ignores the track and opens the microphone itself. */
+  start(track: MediaStreamTrack): void; stop(): void; abort(): void;
   onresult: ((e: { resultIndex: number; results: RecognitionResults }) => void) | null;
   onerror: ((e: { error: string }) => void) | null;
   onend: (() => void) | null;

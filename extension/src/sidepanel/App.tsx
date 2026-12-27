@@ -8,13 +8,6 @@ import { useAgent, useStored } from './hooks';
 import { useSpeech, type Waiting } from './useSpeech';
 import { useVoice } from './useVoice';
 
-const EXAMPLES: { say: string; does: string; lang?: string }[] = [
-  { say: 'Fill this form with my details', does: 'Fills it in, then leaves it for you to check' },
-  { say: 'Rahul ko bolo main late hoon', does: 'Drafts a WhatsApp message to your contact' },
-  { say: 'Skip 10 seconds', does: 'Moves the video forward' },
-  { say: 'नीचे स्क्रॉल करो', does: 'Scrolls down the page', lang: 'hi' },
-];
-
 /** The backend's limit for one spoken reply, in characters. */
 const MAX_SPOKEN = 200;
 
@@ -50,6 +43,8 @@ export function App() {
   const voice = useVoice(prefs.speakReplies);
   const speech = useSpeech(prefs, ready, voice.hush, submit);
   const typing = wantsBox || speech.broken;
+  // Before the first command there is nothing to show, so the mic takes the whole panel.
+  const home = view === 'task' && !typing && !state.goal && !state.pending && !state.summary && state.steps.length === 0;
 
   const toggle = useRef(() => {});
   toggle.current = () => void speech.toggle();
@@ -85,7 +80,7 @@ export function App() {
   }, [draft, typing]);
 
   const listening = speech.status === 'listening';
-  const line = listening ? speech.heard || 'Listening…' : speech.status === 'transcribing' ? 'Writing down what you said…'
+  const line = listening ? 'Listening…' : speech.status === 'transcribing' ? 'Working out what you said…'
     : callKarta(speech.waiting) ? (question ? 'Say “Hey Karta” and your answer' : 'Say “Hey Karta”') : question ? 'Tap the mic to answer' : 'Tap the mic and speak';
   const mic = (
     <button type="button" className={`mic ${speech.status}`} aria-pressed={listening} disabled={speech.status === 'transcribing'}
@@ -96,7 +91,7 @@ export function App() {
   // Shown with the text box too, so it is always clear who can hear.
   const listener = speech.status === 'idle' && LISTENER[speech.waiting] ? <small className="listener">{LISTENER[speech.waiting]}</small> : null;
   return (
-    <div className="app">
+    <div className={`app ${home ? 'home' : ''}`}>
       <header className="top">
         <h1>Karta <span lang="hi">कर्ता</span></h1>
         <button className="btn quiet" onClick={() => setView(view === 'task' ? 'details' : 'task')}>
@@ -107,9 +102,7 @@ export function App() {
       {view === 'details'
         ? <Details settings={prefs} saveSettings={saveSettings} />
         : <main className="scroll">
-            {state.goal
-              ? <section className="plate" aria-label="Your command"><p className="plate-goal">{state.goal}</p></section>
-              : <Welcome onPick={typing ? (t) => { setDraft(t); box.current?.focus(); } : null} />}
+            {state.doing && <section className="plate" aria-label="What Karta is doing"><p className="plate-goal">{state.doing}</p></section>}
             {state.steps.length > 0 && <Route steps={state.steps} />}
             {active && !state.pending && <p className="thinking">{state.steps.at(-1)?.status === 'running' ? 'Working on the page' : 'Reading the page'}<span className="dots" aria-hidden><i /><i /><i /></span></p>}
             {state.pending && <Ask key={state.pending.id} pending={state.pending} send={send} how={typing ? 'Answer below by voice or typing.' : callKarta(speech.waiting) ? 'Say “Hey Karta”, then your answer.' : 'Tap the mic, then say your answer.'} />}
@@ -129,7 +122,7 @@ export function App() {
               <form className={`composer ${listening ? 'live' : ''}`} onSubmit={(e) => { e.preventDefault(); submit(draft); }}>
                 {mic}
                 <textarea ref={box} rows={1} value={draft} aria-label={question ? 'Your answer' : 'Your command'}
-                  placeholder={listening ? speech.heard || 'Listening…' : speech.status === 'transcribing' ? 'Writing down what you said…' : question ? 'Say or type your answer' : 'Say or type a command'}
+                  placeholder={listening ? 'Listening…' : speech.status === 'transcribing' ? 'Working out what you said…' : question ? 'Say or type your answer' : 'Say or type a command'}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(draft); } }} />
                 <button className="go" aria-label={question ? 'Send answer' : 'Run command'} disabled={!draft.trim()}><ArrowUp size={20} aria-hidden /></button>
@@ -155,23 +148,6 @@ const LISTENER: Partial<Record<Waiting, string>> = {
   preparing: 'Getting “Hey Karta” ready. The first time, Chrome downloads about 60 MB.',
   elsewhere: 'Karta is listening in another window.',
 };
-
-function Welcome({ onPick }: { onPick: ((t: string) => void) | null }) {
-  return (
-    <section className="welcome">
-      <div className="plate"><p className="plate-goal">What should I do on this page?</p><p lang="hi">इस पेज पर क्या करना है?</p></div>
-      <h2>Things you can say</h2>
-      <ul>
-        {EXAMPLES.map((x) => (
-          <li key={x.say}>{onPick
-            ? <button onClick={() => onPick(x.say)}><span lang={x.lang}>{x.say}</span><small>{x.does}</small></button>
-            : <div><span lang={x.lang}>{x.say}</span><small>{x.does}</small></div>}</li>
-        ))}
-      </ul>
-      <p className="promise">Karta asks you before it sends, submits or deletes anything.</p>
-    </section>
-  );
-}
 
 const MARK = { running: null, done: Check, unverified: CircleHelp, failed: X, cancelled: X } as const;
 const STATUS = { running: 'In progress', done: 'Done', unverified: 'Not confirmed', failed: 'Did not work', cancelled: 'Stopped' } as const;

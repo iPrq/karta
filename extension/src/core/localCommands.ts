@@ -41,6 +41,8 @@ const app = (s?: string): MessageApp => {
 export function parseLocal(input: string): LocalCommand | null {
   const t = input.normalize('NFC').trim()
     .replace(/[.!?।]+$/u, '').replace(/^(?:(?:hey|ok|okay)\s+)?(?:karta|कर्ता)[\s,]+/iu, '').replace(/^please\s+/i, '')
+    // A pause after the first word is written as a full stop or comma.
+    .replace(/^(whatsapp|email|mail|telegram|message|text|tell|open|click|search|type|select|scroll)[.,]\s+/i, '$1 ')
     .replace(/\s+/g, ' ').trim();
   let m: RegExpMatchArray | null;
 
@@ -84,8 +86,8 @@ export function parseLocal(input: string): LocalCommand | null {
   if ((m = t.match(/^(.{1,40}?) (?:ko|को) (?:(whatsapp|gmail|email|mail|telegram|व्हाट्सएप|ईमेल|टेलीग्राम) (?:par|pe|पर) )?(?:bolo|bol do|batao|bata do|kaho|likho|message karo|बोलो|बोल दो|बताओ|बता दो|कहो|लिखो)(?: ki| कि)?[,:]? (.+)$/iu))) {
     return act({ action: 'draft_message', to: m[1]!.trim(), text: m[3]!.trim(), app: app(m[2]) });
   }
-  if ((m = t.match(/^(whatsapp|email|mail|telegram|message|text|tell) ([\p{L}\p{M}]+(?: [A-Z][\p{L}\p{M}]*)?)(?:,|:| that| saying)? (.+)$/u)) ||
-      (m = t.match(/^(whatsapp|email|mail|telegram|message|text|tell) ([\p{L}\p{M}]+)(?:,|:| that| saying)? (.+)$/iu))) {
+  if ((m = t.match(/^(whatsapp|email|mail|telegram|message|text|tell) ([\p{L}\p{M}]+(?: (?!I\b)[A-Z][\p{L}\p{M}]*)?)(?:[,.:]| that| saying)? (.+)$/u)) ||
+      (m = t.match(/^(whatsapp|email|mail|telegram|message|text|tell) ([\p{L}\p{M}]+)(?:[,.:]| that| saying)? (.+)$/iu))) {
     return act({ action: 'draft_message', to: m[2]!.trim(), text: m[3]!.replace(/^(that|saying) /i, '').trim(), app: app(m[1]) });
   }
 
