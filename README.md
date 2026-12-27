@@ -36,6 +36,7 @@ With the panel open, say "Hey Karta" and your command, in one breath or with a p
 - **The panel must be open.** Chrome opens a side panel only after a click or a shortcut, never a voice.
 - **The text box** appears when voice is not working, or through **Type instead**.
 - **Names** that are misheard are matched by sound to your saved contacts on this computer. Karta asks before using one.
+- **Carrying on:** after a spoken command is done, or when Karta asks a question, the microphone opens again once Karta stops talking. Speak within about six seconds, without "Hey Karta". Otherwise Karta goes back to waiting for "Hey Karta".
 - **Pauses** of up to about a second are fine. After that Karta takes the command as finished.
 - **Approvals need a button press**, because a video or someone nearby could say "yes". A spoken "no" does cancel.
 - **"Hey Karta, stop"** works at any time, including while Karta is speaking.
@@ -86,8 +87,8 @@ Run the browser tests after a build. Set `KARTA_CHROMIUM` to a Chromium `chrome.
 
 ## What the planner receives
 
-Your command, the page address without its query string, its title, up to 1,200 characters of page text, control labels and states, and the names of saved details. This goes to NVIDIA, or to Groq when the backup is used. Your recorded commands go to Groq, including up to three seconds from before Karta noticed "Hey Karta". Not sent to the planner: field values, saved details, contacts, and password, OTP, card or ID fields. Page text can still contain private information, such as an open email.
+Your command, the page address without its query string, its title, up to 1,200 characters of page text, control labels and states, and the names of saved details. This goes to NVIDIA, or to Groq when the backup is used. Your recorded commands go to Groq, including up to three seconds from before Karta noticed "Hey Karta", and anything said while the microphone is open again after a command. Not sent to the planner: field values, saved details, contacts, and password, OTP, card or ID fields. Page text can still contain private information, such as an open email.
 
 While **Read replies aloud** is on, the text of each English reply goes to Groq to be spoken. It can include a contact's name. Messages and form values are included only if you also turn on reading them aloud before approval, which is off by default.
 
-While Karta waits for "Hey Karta", nothing leaves this computer if the panel says "Only this computer is listening". If it says "Google is listening", everything the microphone hears goes to Google while the panel is open. Without the backend, your commands may also go to Google.
+While Karta waits for "Hey Karta" (not while it shows "Listening…"), nothing leaves this computer if the panel says "Only this computer is listening". If it says "Google is listening", everything the microphone hears goes to Google while the panel is open. Without the backend, your commands may also go to Google.

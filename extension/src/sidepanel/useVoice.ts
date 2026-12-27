@@ -9,12 +9,15 @@ export function useVoice(enabled: boolean) {
   /** Stops the reply being spoken, and any still on its way. */
   const hush = useCallback(() => { current.current?.abort(); current.current = null; setNote(''); }, []);
 
-  const say = useCallback(async (text: string) => {
+  /** Resolves when the reply is over: true if it ran its course, false if it was cut short. */
+  const say = useCallback(async (text: string): Promise<boolean> => {
     hush();
     const mine = new AbortController();
     current.current = mine;
     const problem = await play(text, mine.signal);
-    if (problem && !mine.signal.aborted) setNote(problem);
+    if (mine.signal.aborted) return false;
+    if (problem) setNote(problem);
+    return true;
   }, [hush]);
 
   useEffect(() => { if (!enabled) hush(); }, [enabled, hush]);
@@ -22,7 +25,7 @@ export function useVoice(enabled: boolean) {
   return { say, hush, note };
 }
 
-/** Resolves once playback starts, with a message for the user if it could not. */
+/** Resolves once playback ends or is stopped, with a message for the user if it could not start. */
 async function play(text: string, signal: AbortSignal): Promise<string> {
   let res: Response;
   try {
@@ -43,9 +46,12 @@ async function play(text: string, signal: AbortSignal): Promise<string> {
     const free = () => URL.revokeObjectURL(url);
     if (signal.aborted) { free(); return ''; }
     const audio = new Audio(url);
-    audio.onended = free;
-    signal.addEventListener('abort', () => { audio.pause(); free(); }, { once: true });
+    const over = new Promise<void>((done) => {
+      audio.onended = audio.onerror = () => { free(); done(); };
+      signal.addEventListener('abort', () => { audio.pause(); free(); done(); }, { once: true });
+    });
     await audio.play();
+    await over;
     return '';
   } catch (e) {
     if (url) URL.revokeObjectURL(url);

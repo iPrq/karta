@@ -12,6 +12,7 @@ export interface Recording {
   done: Promise<ArrayBuffer | null>;
   /** The command has already started, so a pause now ends it. */
   begin(): void;
+  begun(): boolean;
   finish(): void;
   cancel(): void;
 }
@@ -54,7 +55,7 @@ export class Capture {
     });
     if (this.closed) active.settle(false); else this.active = active;
     for (const b of missed) this.add(b);
-    return { done, begin: () => { active.end.begun = true; }, finish: () => active.settle(true), cancel: () => active.settle(false) };
+    return { done, begin: () => { active.end.begun = true; }, begun: () => active.end.begun, finish: () => active.settle(true), cancel: () => active.settle(false) };
   }
 
   close(): void {

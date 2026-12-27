@@ -262,7 +262,7 @@ test.describe('voice', () => {
   const box = (panel: Page) => panel.getByRole('textbox', { name: /^Your/ });
   const hear = async (panel: Page, text: string, final = false) => { await panel.waitForFunction(() => (window as any).live); await panel.evaluate(([t, f]) => (window as any).hear(t, f), [text, final] as const); };
   const noise = async (panel: Page, ms: number) => { await panel.evaluate(() => (window as any).noise(true)); await panel.waitForTimeout(ms); await panel.evaluate(() => (window as any).noise(false)); };
-  const waits = (panel: Page) => expect(panel.locator('.talk-line')).toHaveText(/^Say “Hey Karta”/);
+  const waits = (panel: Page) => expect(panel.locator('.talk-line')).toHaveText(/^Say “Hey Karta”/, { timeout: 10_000 });
 
   test.afterEach(async ({ panel }) => {
     whisper = null; await panel.evaluate(() => chrome.storage.local.set({ settings: { language: 'auto', speakReplies: false, speakPreviews: false, wakeWord: false } }));
@@ -308,6 +308,52 @@ test.describe('voice', () => {
     await expect.poll(() => site.evaluate(() => (window as any).pressed)).toEqual(['lecture']);
     await expect(panel.locator('.plate-goal')).toHaveText('Clicking “Play lecture”'); expect(written).toHaveLength(1); expect(written[0]).toContain('WAVEfmt');
     await waits(panel);
+  });
+
+  const listens = (panel: Page) => expect(panel.locator('.talk-line')).toHaveText('Listening…');
+  const pressed = (site: Page) => expect.poll(() => site.evaluate(() => (window as any).pressed));
+
+  test('listens for the next command without “Hey Karta”, then goes back to waiting', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta, click play lecture.', 'click play lecture preview'];
+    await site.bringToFront(); await noise(panel, 500); await hear(panel, 'hey karta click play'); await pressed(site).toEqual(['lecture']);
+    await expect(panel.locator('.route li.done')).toHaveCount(1); await listens(panel); await noise(panel, 500);
+    await expect(panel.locator('.plate-goal')).toHaveText('Clicking “Play lecture preview”'); await listens(panel);
+    await waits(panel); await expect(panel.getByRole('alert')).toBeHidden(); expect(written).toHaveLength(2);
+  });
+
+  test('the mic button closes a microphone Karta reopened, without sending anything', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta, click play lecture.'];
+    await site.bringToFront(); await noise(panel, 500); await hear(panel, 'hey karta click play'); await pressed(site).toEqual(['lecture']);
+    await expect(panel.locator('.route li.done')).toHaveCount(1); await listens(panel);
+    await panel.evaluate(() => (document.querySelector('.mic') as HTMLElement).click());
+    await expect(panel.locator('.talk-line')).toHaveText(/^Say “Hey Karta”/, { timeout: 2000 }); expect(written).toHaveLength(1); await expect(panel.getByRole('alert')).toBeHidden();
+  });
+
+  test('waits for the spoken reply to end before listening again', async ({ site, panel }) => {
+    voice = { status: 200, body: wav(2) };
+    await site.goto(`${SITE}/buttons.html`); await ears(panel, { settings: { speakReplies: true } }); await waits(panel); whisper = ['Hey Karta, click play lecture.']; spoken.length = 0;
+    await site.bringToFront(); await noise(panel, 500); await hear(panel, 'hey karta click play');
+    await expect.poll(() => spoken.length).toBe(1); await panel.waitForTimeout(1000); await expect(panel.locator('.talk-line')).toHaveText(/^Say “Hey Karta”/, { timeout: 100 });
+    await listens(panel); voice = { status: 204 };
+  });
+
+  test('hears the answer to a question without “Hey Karta”', async ({ site, panel }) => {
+    planner = (b) => (b.history.length ? { action: 'done', summary: `Got ${b.history.length}.` } : { action: 'ask_user', question: 'Which subject?' });
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); whisper = ['Hey Karta, help with my homework.', 'physics']; requests.length = 0;
+    await site.bringToFront(); await noise(panel, 500); await hear(panel, 'hey karta help with my homework');
+    await expect(panel.getByText('Say your answer.')).toBeVisible(); await listens(panel); await noise(panel, 500);
+    await expect(panel.locator('.summary')).toHaveText('Got 1.'); expect(requests.at(-1)).toContain('user said: physics');
+    planner = () => ({ action: 'done', summary: 'Nothing to do.' });
+  });
+
+  test('does not open the microphone after a typed command, or after stop', async ({ site, panel }) => {
+    await site.goto(`${SITE}/buttons.html`); await ears(panel); await waits(panel); await say(site, panel, 'click play lecture'); await pressed(site).toEqual(['lecture']);
+    await panel.waitForTimeout(500); await expect(panel.getByRole('button', { name: 'Speak a command' })).toBeVisible();
+    await panel.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Use voice')!.click());
+    await site.goto(`${SITE}/message.html`); whisper = ['Hey Karta send it']; await hear(panel, 'hey karta send it');
+    await expect(panel.getByRole('region', { name: 'Approval needed' })).toBeVisible(); await waits(panel);
+    await hear(panel, 'hey karta stop', true); await expect(panel.locator('.summary')).toContainText('Stopped');
+    await panel.waitForTimeout(500); await expect(panel.locator('.talk-line')).toHaveText(/^Say “Hey Karta”/, { timeout: 100 });
   });
 
   test('waits for the command after a pause', async ({ site, panel }) => {

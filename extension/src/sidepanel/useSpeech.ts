@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { LIMITS } from '../core/audio';
 import { BACKEND } from '../core/config';
 import { parseLocal } from '../core/localCommands';
 import type { Settings } from '../core/types';
@@ -40,7 +41,8 @@ async function transcribe(audio: ArrayBuffer, language: string, woke: boolean): 
 }
 
 /**
- * Listens for "Hey Karta" while the panel is open, then for a command. The mic button skips the "Hey Karta".
+ * Listens for "Hey Karta" while the panel is open, then for a command. The mic button skips the "Hey Karta",
+ * and so does `follow`, which listens for what comes next once Karta has finished or asked something.
  * Commands are written down by the backend's Whisper when it is running, otherwise by Chrome's own recognition.
  */
 export function useSpeech(settings: Settings, ready: boolean, hush: () => void, onCommand: (text: string) => void) {
@@ -57,6 +59,7 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
   const finish = useRef<(() => void) | null>(null);
   const busy = useRef(false);
   const cancelled = useRef(false);
+  const following = useRef(false);
   const alive = useRef(true);
   const onWakeWords = useRef<((rest: string, final: boolean) => void) | null>(null);
   const latest = useRef({ settings, onCommand, waiting });
@@ -73,19 +76,22 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
   const run = useCallback((text: string) => { setBroken(false); setError(''); latest.current.onCommand(text); }, []);
 
   /** One command, from the first word to the last. */
-  const listen = useCallback(async (woke: boolean, already = '') => {
+  const listen = useCallback(async (woke: boolean, already = '', follow = false) => {
     if (busy.current) return;
     busy.current = true;
+    following.current = follow;
     cancelled.current = false;
     setError(''); setStatus('listening');
-    hush(); // Or the microphone hears Karta.
+    if (!follow) hush(); // Or the microphone hears Karta. Before a follow-up it has already finished.
     let own: Capture | null = null;
     try {
       if (!capture.current) own = await Capture.open(() => {});
       const source = capture.current ?? own!;
       const record = (how: Parameters<Capture['record']>[0]) => {
         const r = source.record(how);
-        recording.current = r; finish.current = r.finish;
+        recording.current = r;
+        // Turning off a microphone Karta opened, before saying anything, is not a command.
+        finish.current = () => (follow && !r.begun() ? r.cancel() : r.finish());
         return r;
       };
       // Recording starts before the backend is checked, so no words are lost.
@@ -111,11 +117,11 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
         }
         if (!text && !cancelled.current) {
           await wake.current?.pause();
-          text = await recognise(source.track, latest.current.settings.language, (stop) => { finish.current = stop; });
+          text = await recognise(source.track, latest.current.settings.language, (stop) => { finish.current = stop; }, follow);
         }
         if (cancelled.current) return;
         text = findWake(text, true) ?? text;
-        if (text) run(text); else setError('Nothing was heard. Try again.');
+        if (text) run(text); else if (!follow) setError('Nothing was heard. Try again.');
         return;
       }
 
@@ -123,7 +129,7 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
         const audio = await rec.done;
         finish.current = null;
         if (cancelled.current) return;
-        if (!audio) { if (!woke || turn) setError('Nothing was heard. Try again.'); return; }
+        if (!audio) { if (turn || !(woke || follow)) setError('Nothing was heard. Try again.'); return; }
         setStatus('transcribing');
         const written = await transcribe(audio, latest.current.settings.language, woke && !turn);
         if (cancelled.current) return;
@@ -132,7 +138,7 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
         if (woke && !turn && rest === null) { setError(AGAIN); return; }
         const text = rest ?? written;
         if (text) { run(text); return; }
-        if (rest === null || turn) { setError('Nothing was heard. Try again.'); return; }
+        if (rest === null || turn) { if (turn || !follow) setError('Nothing was heard. Try again.'); return; }
         // Only "Hey Karta" so far. The command comes next.
         setStatus('listening');
         rec = record({ catchUp: true });
@@ -141,7 +147,7 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
     finally {
       own?.close();
       recording.current = null; finish.current = null; onWakeWords.current = null;
-      busy.current = false;
+      busy.current = following.current = false;
       wake.current?.resume();
       setStatus('idle');
     }
@@ -202,6 +208,15 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
     return () => { over.abort(); setWaiting('off'); };
   }, [ready, settings.wakeWord, mic, online, attempt, fail]);
 
+  /** Opens the microphone for what comes next. Only where it is already on, so never with "Hey Karta" turned off. */
+  const follow = useCallback(() => { if (capture.current) void listen(false, '', true); }, [listen]);
+  /** Drops a follow-up nobody needs any more. */
+  const unfollow = useCallback(() => {
+    if (!following.current) return;
+    cancelled.current = true;
+    recording.current?.cancel(); finish.current?.();
+  }, []);
+
   /** The mic button and its shortcut. */
   const toggle = useCallback(async () => {
     if (busy.current) { finish.current?.(); return; }
@@ -210,11 +225,11 @@ export function useSpeech(settings: Settings, ready: boolean, hush: () => void, 
     await listen(false);
   }, [mic, listen]);
 
-  return { status, waiting, mic, error, toggle, clearError: () => setError(''), broken: broken || waiting === 'failed' || mic === 'prompt' || mic === 'denied' };
+  return { status, waiting, mic, error, toggle, follow, unfollow, clearError: () => setError(''), broken: broken || waiting === 'failed' || mic === 'prompt' || mic === 'denied' };
 }
 
-/** One sentence through Chrome's recognition, which usually sends it to Google. */
-function recognise(track: MediaStreamTrack, language: Settings['language'], onStop: (stop: () => void) => void): Promise<string> {
+/** One sentence through Chrome's recognition, which usually sends it to Google. `brief` gives up early if nobody speaks. */
+function recognise(track: MediaStreamTrack, language: Settings['language'], onStop: (stop: () => void) => void, brief: boolean): Promise<string> {
   const Class = recognitionClass();
   if (!Class) throw new Broken('Speech recognition is not available here. Type your command instead.');
   return new Promise((resolve, reject) => {
@@ -224,12 +239,13 @@ function recognise(track: MediaStreamTrack, language: Settings['language'], onSt
     r.continuous = false;
     let text = '', problem = '';
     const timer = setTimeout(() => r.stop(), MAX_MS);
+    const silent = brief ? setTimeout(() => { if (!text) r.stop(); }, LIMITS.startMs) : undefined;
     r.onresult = (e) => { text = Array.from(e.results, (x) => x[0]!.transcript).join(' ').trim(); };
     r.onerror = (e) => {
       if (e.error === 'no-speech' || e.error === 'aborted') return;
       problem = e.error === 'network' ? 'Chrome speech recognition needs internet. Type your command instead.' : 'Speech recognition stopped. Try again, or type your command.';
     };
-    r.onend = () => { clearTimeout(timer); if (problem) reject(new Broken(problem)); else resolve(text); };
+    r.onend = () => { clearTimeout(timer); clearTimeout(silent); if (problem) reject(new Broken(problem)); else resolve(text); };
     onStop(() => r.stop());
     r.start(track);
   });

@@ -41,7 +41,9 @@ export function App() {
   };
 
   const voice = useVoice(prefs.speakReplies);
-  const speech = useSpeech(prefs, ready, voice.hush, submit);
+  // Someone who typed did not ask for the microphone, so it only reopens after a spoken command.
+  const spoke = useRef(false);
+  const speech = useSpeech(prefs, ready, voice.hush, (text) => { spoke.current = true; submit(text); });
   const typing = wantsBox || speech.broken;
   // Before the first command there is nothing to show, so the mic takes the whole panel.
   const home = view === 'task' && !typing && !state.goal && !state.pending && !state.summary && state.steps.length === 0;
@@ -71,7 +73,12 @@ export function App() {
     if (said.current === key) return;
     said.current = key;
     // Things have moved on, so an earlier reply must not keep talking or arrive late.
-    if (line && prefs.speakReplies) void voice.say(line); else voice.hush();
+    speech.unfollow();
+    // An approval needs a press, so only a finished task or a question listens for what comes next.
+    const next = p ? p.kind === 'question' : state.status === 'done' || state.status === 'failed';
+    const follow = () => { if (next && spoke.current) speech.follow(); };
+    if (line && prefs.speakReplies) void voice.say(line).then((finished) => { if (finished) follow(); });
+    else { voice.hush(); follow(); }
   }, [state, ready]);
 
   useEffect(() => {
@@ -105,7 +112,7 @@ export function App() {
             {state.doing && <section className="plate" aria-label="What Karta is doing"><p className="plate-goal">{state.doing}</p></section>}
             {state.steps.length > 0 && <Route steps={state.steps} />}
             {active && !state.pending && <p className="thinking">{state.steps.at(-1)?.status === 'running' ? 'Working on the page' : 'Reading the page'}<span className="dots" aria-hidden><i /><i /><i /></span></p>}
-            {state.pending && <Ask key={state.pending.id} pending={state.pending} send={send} how={typing ? 'Answer below by voice or typing.' : callKarta(speech.waiting) ? 'Say “Hey Karta”, then your answer.' : 'Tap the mic, then say your answer.'} />}
+            {state.pending && <Ask key={state.pending.id} pending={state.pending} send={send} how={listening ? 'Say your answer.' : typing ? 'Answer below by voice or typing.' : callKarta(speech.waiting) ? 'Say “Hey Karta”, then your answer.' : 'Tap the mic, then say your answer.'} />}
             {state.summary && (state.steps.at(-1)?.outcome !== state.summary || state.status !== 'done') && <p className={`summary ${state.status}`}>{state.summary}</p>}
           </main>}
 
@@ -119,12 +126,12 @@ export function App() {
         {speech.mic !== 'unknown' && speech.mic !== 'granted' && <button className="btn primary" onClick={() => toggle.current()}>Turn on the microphone</button>}
         {typing
           ? <>
-              <form className={`composer ${listening ? 'live' : ''}`} onSubmit={(e) => { e.preventDefault(); submit(draft); }}>
+              <form className={`composer ${listening ? 'live' : ''}`} onSubmit={(e) => { e.preventDefault(); spoke.current = false; submit(draft); }}>
                 {mic}
                 <textarea ref={box} rows={1} value={draft} aria-label={question ? 'Your answer' : 'Your command'}
                   placeholder={listening ? 'Listening…' : speech.status === 'transcribing' ? 'Working out what you said…' : question ? 'Say or type your answer' : 'Say or type a command'}
                   onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(draft); } }} />
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); spoke.current = false; submit(draft); } }} />
                 <button className="go" aria-label={question ? 'Send answer' : 'Run command'} disabled={!draft.trim()}><ArrowUp size={20} aria-hidden /></button>
               </form>
               {listener}

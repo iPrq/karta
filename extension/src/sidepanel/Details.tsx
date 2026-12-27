@@ -47,7 +47,7 @@ export function Details({ settings, saveSettings }: { settings: Settings; saveSe
         </label>
         <Toggle label="Read replies aloud" hint="English replies only, through the Karta backend. Their text goes to Groq, including any contact name in it." checked={settings.speakReplies} onChange={(v) => set('speakReplies', v)} />
         <Toggle label="Read messages and forms aloud before approval" hint="People nearby may hear private details, and the text goes to Groq." checked={settings.speakPreviews} disabled={!settings.speakReplies} onChange={(v) => set('speakPreviews', v)} />
-        <Toggle label="Listen for “Hey Karta”" hint="Keeps the microphone on while this panel is open. Turn off to use only the mic button." checked={settings.wakeWord} onChange={(v) => set('wakeWord', v)} />
+        <Toggle label="Listen for “Hey Karta”" hint="Keeps the microphone on while this panel is open. After a spoken command, Karta also listens a few seconds for the next one. Turn off to use only the mic button." checked={settings.wakeWord} onChange={(v) => set('wakeWord', v)} />
         <p>Chrome listens for “Hey Karta” on this computer. If it cannot, Google listens instead, and the panel says so. Your command then goes to Groq through the Karta backend, or to Google if the backend is not running.</p>
       </section>
     </main>
